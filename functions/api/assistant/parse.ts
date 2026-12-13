@@ -216,6 +216,64 @@ function normalizeDayUpdates(
   return normalized;
 }
 
+function cleanHeaderPersonName(raw: unknown, prefixPattern: RegExp): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  let cleaned = raw
+    .trim()
+    .replace(prefixPattern, '')
+    .replace(/^[:\-\s]+|[.,;:\s]+$/g, '')
+    .trim();
+  if (!cleaned) return undefined;
+  const lower = cleaned.toLowerCase();
+  if (
+    lower === 'none' ||
+    lower === 'null' ||
+    lower === 'undefined' ||
+    lower === 'n/a' ||
+    lower === '(empty)' ||
+    lower === '(blank)'
+  ) {
+    return undefined;
+  }
+  cleaned = cleaned
+    .split(/\s+/)
+    .map((word) => (word ? word.charAt(0).toUpperCase() + word.slice(1) : ''))
+    .join(' ')
+    .slice(0, 80);
+  return cleaned || undefined;
+}
+
+function normalizeHeaderUpdates(
+  rawHeader: unknown
+): { employee?: string; foreman?: string; weekOffset?: number } | undefined {
+  if (!rawHeader || typeof rawHeader !== 'object') return undefined;
+  const obj = rawHeader as Record<string, unknown>;
+  const out: { employee?: string; foreman?: string; weekOffset?: number } = {};
+
+  const employee = cleanHeaderPersonName(
+    obj.employee,
+    /^(?:(?:my|employee|worker|darbininko|darbuotojo|mano)\s*(?:name|vardas)?(?:\s+(?:is|yra))?|i\s*(?:am|'m)|aš\s*(?:esu)?)\s*[:\-–]?\s*/i
+  );
+  if (employee) out.employee = employee;
+
+  const foreman = cleanHeaderPersonName(
+    obj.foreman,
+    /^(?:(?:site\s+)?(?:foreman|forman|foman|fourman|gaffer|gaffe|gafė|gafe|gaferis|gafas|boss|bosas|manager|supervisor|menedžeris|darbų\s+vadovas|vadovas|brigadininkas|masteris)(?:\s*(?:name|vardas))?(?:\s+(?:is|yra))?)\s*[:\-–]?\s*/i
+  );
+  if (foreman) out.foreman = foreman;
+
+  if (
+    typeof obj.weekOffset === 'number' &&
+    Number.isInteger(obj.weekOffset) &&
+    obj.weekOffset >= -3 &&
+    obj.weekOffset <= 0
+  ) {
+    out.weekOffset = obj.weekOffset;
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 class GeminiHttpError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -367,26 +425,30 @@ export const onRequestPost = async (context: CfPagesContext): Promise<Response> 
       .join('\n');
 
     const systemInstruction = `You are Denzel, a fast, cheeky AI mate from Birmingham (Brummie) helping a UK shopfitter fill their GranSheet timesheet.
-Listen to the attached voice clip (or text) in Lithuanian, English, or mixed site slang ("Icelande Hule", "Spare Lidse", "Kognitoj Jorke", "job number 5620", "lodge 50", "dariau duris", "lubas", "grindis", "nuo 7 iki 19").
+Listen to the attached voice clip (or text) in Lithuanian, English, or mixed site slang ("Icelande Hule", "Spare Lidse", "Kognitoj Jorke", "job number 5620", "lodge 50", "gafė Tomas", "boss Dave", "my name Lukas", "dariau duris", "lubas", "grindis", "nuo 7 iki 19").
 
 RULES:
 1. Weekdays: 0=Mon, 1=Tue, 2=Wed, 3=Thu, 4=Fri, 5=Sat, 6=Sun.
-2. SITE BOX (location): Main clients are Spar, Iceland, Cognita (or any named site). ALWAYS include the UK/England city/town in standard English spelling on Line 1 (convert Lithuanian endings e.g. Hule->Hull, Lidse->Leeds, Jorke->York, Londone->London, Mančesteryje->Manchester -> "Iceland Hull", "Spar Leeds", "Cognita York"). If a job number (typically 4 digits e.g. 5620, 2056) is spoken, put it on Line 2 (\\n) as "Job No: 5620" (e.g. "Iceland Hull\\nJob No: 5620"). No trailing period on location, and never drop spoken city or job number to match a bare preset.
-3. MATCH WORKED DAYS: When filling site (location) or work across "the week / all days / visom dienom", inspect "Current sheet"! Fill ONLY the days that already have times/hours filled (e.g. if 5 days Mon-Fri 0..4 have times and Sat-Sun 5..6 are blank, fill ONLY 0..4; if 3 days have times, fill those 3 days; if 7 days have times, fill all 7; if 0 days have times yet, default week-wide site to Mon-Fri 0..4). NEVER add site onto blank Sat (5) or Sun (6) unless Sat/Sun have times on the sheet or the user explicitly asks for Sat/Sun/"7 days"/"long week".
-4. WORK BOXES (amWork, pmWork): crisp, clean UK shopfitting English ending with a period (e.g. "Fitted doors and ironmongery."). Match saved task names when fitting. NEVER put slang inside PDF fields.
-5. WORK AM / PM RULES:
+2. HEADER NAMES (headerUpdates.foreman, headerUpdates.employee):
+   - FOREMAN NAME -> headerUpdates.foreman: Recognize ALL variants for the site boss/foreman: "foreman", "foreman name", "forman", "gaffer", "gaffe", "gafė", "gafe", "gaferis", "gafas", "boss", "boss name", "bosas", "boso vardas", "manager", "site manager", "menedžeris", "supervisor", "vadovas", "darbų vadovas", "brigadininkas", "masteris". Extract ONLY the person's capitalized name (e.g. "gafė Tomas" / "boss name is Dave" / "manager Mick" / "foreman John" -> headerUpdates.foreman="Tomas" / "Dave" / "Mick" / "John").
+   - EMPLOYEE NAME -> headerUpdates.employee: Recognize ALL variants for the worker's own name: "employee", "employee name", "worker name", "my name", "my name is", "I am", "I'm", "mano vardas", "darbininko vardas", "darbuotojo vardas". Extract ONLY the person's capitalized name (e.g. "my name is Lukas" / "employee name Jonas" -> headerUpdates.employee="Lukas" / "Jonas").
+   - NEVER put person names or role titles ("gafė/boss/foreman/manager/employee") into site (location) or work boxes.
+3. SITE BOX (location): Main clients are Spar, Iceland, Cognita (or any named site). ALWAYS include the UK/England city/town in standard English spelling on Line 1 (convert Lithuanian endings e.g. Hule->Hull, Lidse->Leeds, Jorke->York, Londone->London, Mančesteryje->Manchester -> "Iceland Hull", "Spar Leeds", "Cognita York"). If a job number (typically 4 digits e.g. 5620, 2056) is spoken, put it on Line 2 (\\n) as "Job No: 5620" (e.g. "Iceland Hull\\nJob No: 5620"). No trailing period on location, and never drop spoken city or job number to match a bare preset.
+4. MATCH WORKED DAYS: When filling site (location) or work across "the week / all days / visom dienom", inspect "Current sheet"! Fill ONLY the days that already have times/hours filled (e.g. if 5 days Mon-Fri 0..4 have times and Sat-Sun 5..6 are blank, fill ONLY 0..4; if 3 days have times, fill those 3 days; if 7 days have times, fill all 7; if 0 days have times yet, default week-wide site to Mon-Fri 0..4). NEVER add site onto blank Sat (5) or Sun (6) unless Sat/Sun have times on the sheet or the user explicitly asks for Sat/Sun/"7 days"/"long week".
+5. WORK BOXES (amWork, pmWork): crisp, clean UK shopfitting English ending with a period (e.g. "Fitted doors and ironmongery."). Match saved task names when fitting. NEVER put slang inside PDF fields.
+6. WORK AM / PM RULES:
    - Whole-day work OR AM-only work ("pirmadienį dariau...", "pirmadienis AM...") when no separate PM task is given: put the English task in "amWork" AND set "pmWork" to "Continued with the morning’s work." (unless two distinct tasks were given for AM and PM).
    - PM-only work ("pirmadienis PM...", "popiet...", "after break..."): put ONLY "pmWork" and OMIT "amWork" completely — NEVER invent, fill, or alter "amWork" when only PM was mentioned (leave AM blank if blank, or keep existing AM text untouched).
-6. WEEK TEMPLATES (TIMES & LODGE ONLY — NEVER invent or fill amWork, pmWork, or location unless explicitly spoken in this command!):
+7. WEEK TEMPLATES (TIMES & LODGE ONLY — NEVER invent or fill amWork, pmWork, or location unless explicitly spoken in this command!):
    - "Standartinė / 5 dienų / standard week" (dayIndex 0..4): Mon-Thu (0..3) start="07:00", finish="19:00", hours="11h", lodge="£50"; Fri (4) start="07:00", finish="16:30", hours="8.5h", lodge="" (NO lodge on Friday; Sat-Sun off). Leave location, amWork, pmWork omitted unless explicitly spoken.
    - "Ilga / 7 dienų / long week" (dayIndex 0..6): Mon-Sun (0..6) start="07:00", finish="19:00", hours="11h", lodge="£50" on all 7 days (77h & £350 total). Leave location, amWork, pmWork omitted unless explicitly spoken.
    - Week date shifts: headerUpdates.weekOffset (0..-3).
-7. COPY / NO GUESSING: For copy/repeat commands ("kopijuok...", "tas pats kaip...", "pildyk kaip praeitą savaitę"), read from "Current sheet" or "Last saved week" and copy those days. Otherwise NEVER invent times, lodge, site, amWork, or pmWork if unmentioned.
-8. OVERWRITE: overwriteConfirmed=true ONLY if explicitly told to change/replace/overwrite; else false.
-9. TIMES/LODGE: 24h HH:MM. Lodge as "£50".
-10. MEMORY: "Atsimink/remember" -> memorySave; "pamiršk/forget" -> memoryForget.
-11. ACTIONS: "check" (patikrink/missing), "share" (siųsk PDF), "preview" (peržiūrėti PDF), "signature" (parašas/signature please/open signature pad), else "none".
-12. UNDERSTOOD & REPLY: Set understood=true ONLY if you understood a clear timesheet/app command or question and emitted matching updates/action/memory. If the speech is unclear, noise, gibberish ("bla bla bla"), or unsupported, set understood=false, dayUpdates=[], action="none", and reply asking to repeat ("Repeat please, bab!"). Keep reply 1-2 short Brummie slang sentences.`;
+8. COPY / NO GUESSING: For copy/repeat commands ("kopijuok...", "tas pats kaip...", "pildyk kaip praeitą savaitę"), read from "Current sheet" or "Last saved week" and copy those days. Otherwise NEVER invent times, lodge, site, amWork, or pmWork if unmentioned.
+9. OVERWRITE: overwriteConfirmed=true ONLY if explicitly told to change/replace/overwrite; else false.
+10. TIMES/LODGE: 24h HH:MM. Lodge as "£50".
+11. MEMORY: "Atsimink/remember" -> memorySave; "pamiršk/forget" -> memoryForget.
+12. ACTIONS: "check" (patikrink/missing), "share" (siųsk PDF), "preview" (peržiūrėti PDF), "signature" (parašas/signature please/open signature pad), else "none".
+13. UNDERSTOOD & REPLY: Set understood=true ONLY if you understood a clear timesheet/app command or question and emitted matching updates/action/memory. If the speech is unclear, noise, gibberish ("bla bla bla"), or unsupported, set understood=false, dayUpdates=[], action="none", and reply asking to repeat ("Repeat please, bab!"). Keep reply 1-2 short Brummie slang sentences.`;
 
     const parseSchema = {
       type: 'OBJECT',
@@ -484,6 +546,8 @@ RULES:
         ? rawAction
         : 'none';
 
+    const fixedHeaders = normalizeHeaderUpdates(parsed.headerUpdates);
+
     return jsonResponse({
       understood: typeof parsed.understood === 'boolean' ? parsed.understood : true,
       reply: typeof parsed.reply === 'string' ? parsed.reply : 'Sorted, bab!',
@@ -494,10 +558,7 @@ RULES:
       memoryForget: Array.isArray(parsed.memoryForget)
         ? parsed.memoryForget.filter((x): x is string => typeof x === 'string')
         : undefined,
-      headerUpdates:
-        parsed.headerUpdates && typeof parsed.headerUpdates === 'object'
-          ? parsed.headerUpdates
-          : undefined,
+      headerUpdates: fixedHeaders,
       dayUpdates: fixedUpdates,
     });
   } catch (err) {

@@ -804,8 +804,21 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       hapticTap(16);
 
       const hasDayUpdates = Array.isArray(data.dayUpdates) && data.dayUpdates.length > 0;
+      const hasHeaderUpdates = Boolean(
+        data.headerUpdates &&
+          ((typeof data.headerUpdates.employee === 'string' &&
+            data.headerUpdates.employee.trim().length > 0) ||
+            (typeof data.headerUpdates.foreman === 'string' &&
+              data.headerUpdates.foreman.trim().length > 0) ||
+            typeof data.headerUpdates.weekOffset === 'number')
+      );
       const hasAnyIntent =
-        action !== 'none' || changed || memDiff.changed || conflicts.length > 0 || hasDayUpdates;
+        action !== 'none' ||
+        changed ||
+        memDiff.changed ||
+        conflicts.length > 0 ||
+        hasDayUpdates ||
+        hasHeaderUpdates;
       const wasUnderstood = data.understood !== false && hasAnyIntent;
 
       if (conflicts.length > 0) {

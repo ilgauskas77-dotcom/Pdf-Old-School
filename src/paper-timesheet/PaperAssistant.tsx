@@ -7,7 +7,6 @@ import {
   Eye,
   GraduationCap,
   Keyboard,
-  Loader2,
   MessageCircle,
   Mic,
   RefreshCw,
@@ -1740,43 +1739,17 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       : { top: `${pos.y + ORB_SIZE + 12}px` };
 
   const isRecording = orbPhase === 'recording';
-  const CAPSULE_W = 176;
+  const CAPSULE_W = Math.min(176, vw - 20);
   const CAPSULE_H = 54;
-  const renderX = isRecording
-    ? openOnLeft
-      ? Math.max(10, Math.min(vw - CAPSULE_W - 10, pos.x + ORB_SIZE - CAPSULE_W))
-      : Math.max(10, Math.min(vw - CAPSULE_W - 10, pos.x))
-    : pos.x;
   const renderY = isRecording
     ? Math.max(TOP_SAFE, Math.min(vh - CAPSULE_H - 12, Math.round(pos.y + (ORB_SIZE - CAPSULE_H) / 2)))
     : pos.y;
+  const horizontalAnchorStyle: React.CSSProperties = openOnLeft
+    ? { right: `${Math.max(10, vw - (pos.x + ORB_SIZE))}px`, left: 'auto' }
+    : { left: `${Math.max(10, pos.x)}px`, right: 'auto' };
 
   return (
     <>
-
-      {/* Thinking Pill + Cancel X Button */}
-      {orbPhase === 'grafting' && (
-        <div
-          style={{
-            top: `${Math.max(TOP_SAFE, pos.y + 9)}px`,
-            ...(openOnLeft
-              ? { right: `${Math.max(10, vw - pos.x + 8)}px` }
-              : { left: `${Math.max(10, pos.x + ORB_SIZE + 8)}px` }),
-          }}
-          className="fixed z-40 h-[40px] px-1 pl-3 rounded-full bg-[#162d4b] dark:bg-slate-900 text-white border border-white/20 dark:border-slate-700 shadow-2xl inline-flex items-center gap-1.5 whitespace-nowrap"
-        >
-          <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
-          <span className="text-xs font-extrabold">Denzel grafting</span>
-          <button
-            type="button"
-            onClick={stopThinkingRequest}
-            aria-label="Cancel Denzel"
-            className="w-[30px] h-[30px] rounded-full text-white/75 hover:text-white hover:bg-white/15 inline-flex items-center justify-center cursor-pointer transition-colors"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
 
       {/* Floating Repeat / Chat / Warning / Conflict / Error Card */}
       {resultToast && orbPhase !== 'recording' && orbPhase !== 'grafting' && (
@@ -2254,11 +2227,12 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           e.preventDefault();
         }}
         style={{
-          transform: `translate3d(${renderX}px, ${renderY}px, 0)`,
+          ...horizontalAnchorStyle,
+          top: `${renderY}px`,
           width: `${isRecording ? CAPSULE_W : ORB_SIZE}px`,
           height: `${isRecording ? CAPSULE_H : ORB_SIZE}px`,
         }}
-        className={`fixed top-0 left-0 rounded-full select-none touch-none ${
+        className={`fixed rounded-full select-none touch-none ${
           isRecording
             ? 'z-50 bg-slate-900 dark:bg-slate-950 text-white border border-slate-700/90 ring-4 ring-rose-500/35 px-3 flex flex-row items-center justify-between gap-2.5 cursor-pointer'
             : cooldownSeconds > 0
@@ -2266,14 +2240,20 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
               : orbPhase === 'sorted'
                 ? 'z-40 border-2 bg-emerald-600 text-white border-white/95 ring-4 ring-emerald-400/35 flex flex-col items-center justify-center cursor-grab active:cursor-grabbing'
                 : orbPhase === 'grafting'
-                  ? 'z-40 border-2 bg-[#162d4b] text-white border-rose-300/90 ring-4 ring-rose-500/35 flex flex-col items-center justify-center cursor-pointer'
+                  ? 'z-40 border-2 bg-[#162d4b] text-white border-amber-300/70 flex flex-col items-center justify-center cursor-pointer'
                   : 'z-40 border-2 bg-[#162d4b] hover:bg-[#1e3d66] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 border-white/90 dark:border-slate-900 flex flex-col items-center justify-center cursor-grab active:cursor-grabbing'
         } ${
           dragging && !isRecording
             ? 'shadow-2xl'
-            : 'shadow-2xl transition-[transform,width,height,background-color,border-color,box-shadow] duration-200 ease-out'
+            : 'shadow-2xl transition-[width,height,top,background-color,border-color,box-shadow] duration-200 ease-out'
         }`}
       >
+        {orbPhase === 'grafting' && (
+          <span
+            aria-hidden="true"
+            className="absolute -inset-[5px] rounded-full border-[3px] border-amber-400/25 border-t-amber-400 animate-spin pointer-events-none"
+          />
+        )}
         {isRecording ? (
           <>
             <span
@@ -2285,23 +2265,23 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
 
             <div
               aria-hidden="true"
-              className="flex-1 flex items-center justify-center gap-[4px] h-[24px] pointer-events-none"
+              className="flex-1 flex items-center justify-center gap-[5px] h-[24px] pointer-events-none"
             >
               {audioLevels.map((lvl, idx) => (
                 <span
                   key={`wb-${idx}`}
                   style={{
-                    height: isSpeechSilent ? '4px' : `${Math.round(6 + lvl * 16)}px`,
-                    width: isSpeechSilent ? '4px' : '3px',
+                    height: isSpeechSilent ? '3px' : `${Math.round(6 + lvl * 16)}px`,
+                    width: '3px',
                   }}
-                  className={`rounded-full transition-all duration-100 ${
+                  className={`rounded-full transition-[height,background-color] duration-100 ${
                     isSpeechSilent ? 'bg-slate-400/80' : 'bg-white'
                   }`}
                 />
               ))}
             </div>
 
-            <span className="text-xs font-extrabold tabular-nums text-slate-100 tracking-tight shrink-0 pointer-events-none">
+            <span className="min-w-[34px] text-right text-xs font-extrabold tabular-nums text-slate-100 tracking-tight shrink-0 pointer-events-none">
               {formatTimer(recordSeconds)}
             </span>
           </>

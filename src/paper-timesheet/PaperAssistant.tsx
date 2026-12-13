@@ -2,11 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Brain,
   AlertTriangle,
-  CalendarRange,
   Check,
   CheckCircle2,
-  Clock,
-  Copy,
   Eye,
   GraduationCap,
   Keyboard,
@@ -19,7 +16,6 @@ import {
   Share2,
   Square,
   X,
-  Zap,
 } from 'lucide-react';
 import {
   DENZEL_BRAIN_UPDATED_EVENT,
@@ -705,7 +701,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const [memory, setMemory] = useState<string[]>(() => loadDenzelMemoryList());
   const [audioLevels, setAudioLevels] = useState<number[]>(DEFAULT_AUDIO_LEVELS);
   const [typePromptOpen, setTypePromptOpen] = useState(false);
-  const [quickFillOpen, setQuickFillOpen] = useState(false);
+  const [holdHintVisible, setHoldHintVisible] = useState(false);
   const [typeDraft, setTypeDraft] = useState('');
   const [keyboardOffset, setKeyboardOffset] = useState(0);
   const [fixOpen, setFixOpen] = useState(false);
@@ -723,6 +719,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const recordTimerRef = useRef<number | null>(null);
   const sortedResetTimerRef = useRef<number | null>(null);
   const toastDismissTimerRef = useRef<number | null>(null);
+  const holdHintTimerRef = useRef<number | null>(null);
   const cooldownTimerRef = useRef<number | null>(null);
   const voiceHoldTimerRef = useRef<number | null>(null);
   const isHoldActiveRef = useRef(false);
@@ -928,7 +925,11 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       cancelVoiceHoldTimer();
       isHoldActiveRef.current = false;
       setTypePromptOpen(false);
-      setQuickFillOpen(false);
+      setHoldHintVisible(false);
+      if (holdHintTimerRef.current !== null) {
+        window.clearTimeout(holdHintTimerRef.current);
+        holdHintTimerRef.current = null;
+      }
       if (phaseRef.current === 'recording') {
         cancelActiveRecording();
       }
@@ -939,6 +940,10 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     return () => {
       cancelVoiceHoldTimer();
       isHoldActiveRef.current = false;
+      if (holdHintTimerRef.current !== null) {
+        window.clearTimeout(holdHintTimerRef.current);
+        holdHintTimerRef.current = null;
+      }
       stopMediaTracks();
       clearTimers();
       if (cooldownTimerRef.current !== null) {
@@ -975,21 +980,40 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   };
 
   useEffect(() => {
-    if (!resultToast && !typePromptOpen && !quickFillOpen) return;
+    if (!resultToast && !typePromptOpen && !holdHintVisible) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setResultToast(null);
         setTypePromptOpen(false);
-        setQuickFillOpen(false);
+        setHoldHintVisible(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [resultToast, typePromptOpen, quickFillOpen]);
+  }, [resultToast, typePromptOpen, holdHintVisible]);
+
+  const clearHoldHint = () => {
+    if (holdHintTimerRef.current !== null) {
+      window.clearTimeout(holdHintTimerRef.current);
+      holdHintTimerRef.current = null;
+    }
+    setHoldHintVisible(false);
+  };
+
+  const showHoldToSpeakHint = () => {
+    if (holdHintTimerRef.current !== null) {
+      window.clearTimeout(holdHintTimerRef.current);
+    }
+    setHoldHintVisible(true);
+    holdHintTimerRef.current = window.setTimeout(() => {
+      holdHintTimerRef.current = null;
+      setHoldHintVisible(false);
+    }, 2400);
+  };
 
   const showToast = (nextToast: ResultToastState, autoDismissMs?: number) => {
     clearTimers();
-    setQuickFillOpen(false);
+    clearHoldHint();
     setFixOpen(false);
     setFixSavedMsg('');
     setFixWrong(nextToast.defaultWrongHint || nextToast.transcript || '');
@@ -1012,7 +1036,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const openQuietTypePrompt = () => {
     clearTimers();
     setResultToast(null);
-    setQuickFillOpen(false);
+    clearHoldHint();
     setTypePromptOpen(true);
   };
 
@@ -1392,7 +1416,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       return;
     }
     setTypePromptOpen(false);
-    setQuickFillOpen(false);
+    clearHoldHint();
     if (cooldownSecondsRef.current > 0) {
       isHoldActiveRef.current = false;
       hapticTap(25);
@@ -1593,82 +1617,55 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     hapticTap(14);
   };
 
-  const handleQuickFillWeek = (longWeek: boolean) => {
-    const days = sheetRef.current.days.map((row, idx) => {
-      if (longWeek) {
-        const start = '07:00';
-        const finish = '19:00';
-        return {
-          ...row,
-          start,
-          finish,
-          lodge: '£50',
-          hours: calculatePaperDayHours(start, finish),
-        };
-      }
-      if (idx >= 5) {
-        return blankPaperRow();
-      }
-      const start = '07:00';
-      const finish = idx < 4 ? '19:00' : '16:30';
-      const lodge = idx < 4 ? '£50' : '';
-      return {
-        ...row,
-        start,
-        finish,
-        lodge,
-        hours: calculatePaperDayHours(start, finish),
-      };
-    });
-    onUpdateSheet({ ...sheetRef.current, totalLodge: '', totalHours: '', days });
-    setQuickFillOpen(false);
-    setOrbPhase('sorted');
-    hapticTap(14);
-  };
+  const activateMicPermissionPrompt = async () => {
+    clearTimers();
+    setResultToast(null);
+    setTypePromptOpen(false);
 
-  const handleQuickCopyLastWeek = () => {
-    const saved = lastSavedWeekRef.current;
-    if (!saved) return;
-    const cur = sheetRef.current;
-    onUpdateSheet({
-      ...cur,
-      employee: cur.employee.trim() || saved.employee,
-      foreman: cur.foreman.trim() || saved.foreman,
-      totalLodge: '',
-      totalHours: '',
-      days: saved.days.map((d) => ({ ...d })),
-    });
-    setQuickFillOpen(false);
-    setOrbPhase('sorted');
-    hapticTap(14);
-  };
-
-  const handleQuickFillContinuedPm = () => {
-    const cur = sheetRef.current;
-    let updatedAny = false;
-    const days = cur.days.map((row) => {
-      if (row.amWork.trim() && !row.pmWork.trim()) {
-        updatedAny = true;
-        return { ...row, pmWork: 'Continued with the morning’s work.' };
-      }
-      return row;
-    });
-    if (!updatedAny) {
-      setQuickFillOpen(false);
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      showToast({
+        id: Date.now(),
+        title: 'Mic not supported',
+        reply: 'This browser does not support voice recording. Use Reply below to type instead.',
+        changes: [],
+        conflicts: [],
+        conflictStatus: 'kept',
+        action: 'none',
+        canUndo: false,
+        isError: true,
+        isChat: true,
+      });
       return;
     }
-    onUpdateSheet({ ...cur, days });
-    setQuickFillOpen(false);
-    setOrbPhase('sorted');
-    hapticTap(14);
+
+    if (startingRecordingRef.current || phaseRef.current === 'recording') return;
+    startingRecordingRef.current = true;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((track) => track.stop());
+      showHoldToSpeakHint();
+    } catch {
+      clearHoldHint();
+      showToast({
+        id: Date.now(),
+        title: 'Need mic permission',
+        reply: 'Tap Allow to turn on your microphone, then hold Denzel to speak.',
+        changes: [],
+        conflicts: [],
+        conflictStatus: 'kept',
+        action: 'none',
+        canUndo: false,
+        isError: true,
+      });
+    } finally {
+      startingRecordingRef.current = false;
+    }
   };
 
   const handleOrbTap = () => {
     if (orbPhase === 'idle' || orbPhase === 'sorted') {
       hapticTap(10);
-      setResultToast(null);
-      setTypePromptOpen(false);
-      setQuickFillOpen((prev) => !prev);
+      void activateMicPermissionPrompt();
       return;
     }
     if (orbPhase === 'recording') {
@@ -1714,7 +1711,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const vw = typeof window !== 'undefined' ? window.innerWidth : 360;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 760;
   const openOnLeft = pos.x + ORB_SIZE / 2 > vw / 2;
-  const emptyPmCount = sheet.days.filter((r) => r.amWork.trim() && !r.pmWork.trim()).length;
   const toastPositionStyle: React.CSSProperties =
     pos.y > 190
       ? { bottom: `${Math.max(128, vh - pos.y + 12)}px` }
@@ -2133,114 +2129,34 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         </form>
       )}
 
-      {/* Quick Fill Thumb Popover (Short Tap on Denzel Orb) */}
-      {quickFillOpen && orbPhase !== 'recording' && orbPhase !== 'grafting' && (
-        <>
-          <div
-            aria-hidden="true"
-            onClick={() => setQuickFillOpen(false)}
-            className="fixed inset-0 z-[38]"
-          />
-          <div
-            role="dialog"
-            aria-label="Quick fill menu"
-            style={toastPositionStyle}
-            className="fixed inset-x-3 sm:left-auto sm:right-4 sm:w-[330px] z-40 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-3 space-y-2.5"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <Zap className="w-3.5 h-3.5 text-[#162d4b] dark:text-amber-400 shrink-0" />
-                <span className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
-                  Quick Fill
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setQuickFillOpen(false)}
-                aria-label="Close quick fill"
-                className="min-h-[28px] min-w-[28px] -mr-1 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-800 dark:text-slate-300 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => handleQuickFillWeek(false)}
-                className="min-h-[52px] px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-left flex flex-col justify-center gap-0.5 cursor-pointer active:scale-[0.98] transition-transform"
-              >
-                <span className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1">
-                  <Clock className="w-3 h-3 text-[#162d4b] dark:text-amber-400 shrink-0" />
-                  <span>Standard Week</span>
-                </span>
-                <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                  Mon–Fri · 51.5h + £200
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleQuickFillWeek(true)}
-                className="min-h-[52px] px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-left flex flex-col justify-center gap-0.5 cursor-pointer active:scale-[0.98] transition-transform"
-              >
-                <span className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1">
-                  <CalendarRange className="w-3 h-3 text-[#162d4b] dark:text-amber-400 shrink-0" />
-                  <span>Long Week</span>
-                </span>
-                <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                  Mon–Sun · 77h + £350
-                </span>
-              </button>
-
-              <button
-                type="button"
-                disabled={!lastSavedWeek}
-                onClick={handleQuickCopyLastWeek}
-                className="min-h-[52px] px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-45 disabled:cursor-not-allowed text-left flex flex-col justify-center gap-0.5 cursor-pointer active:scale-[0.98] transition-transform"
-              >
-                <span className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1">
-                  <Copy className="w-3 h-3 text-[#162d4b] dark:text-amber-400 shrink-0" />
-                  <span>Copy Last Week</span>
-                </span>
-                <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 truncate">
-                  {lastSavedWeek ? 'Reuse saved days' : 'No saved week yet'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                disabled={emptyPmCount === 0}
-                onClick={handleQuickFillContinuedPm}
-                className="min-h-[52px] px-2.5 py-2 rounded-xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/60 dark:bg-emerald-950/25 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/40 disabled:opacity-45 disabled:cursor-not-allowed text-left flex flex-col justify-center gap-0.5 cursor-pointer active:scale-[0.98] transition-transform"
-              >
-                <span className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200 flex items-center gap-1">
-                  <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <span>Fill Empty PM</span>
-                </span>
-                <span className="text-[10px] font-semibold text-emerald-700/80 dark:text-emerald-300/80 truncate">
-                  {emptyPmCount > 0
-                    ? `Continued... (${emptyPmCount}d)`
-                    : 'No empty PM after AM'}
-                </span>
-              </button>
-            </div>
-          </div>
-        </>
+      {/* Hold to Speak prompt pill shown after short tap */}
+      {holdHintVisible && orbPhase !== 'recording' && orbPhase !== 'grafting' && (
+        <div
+          style={{
+            top: `${Math.max(TOP_SAFE, pos.y + 11)}px`,
+            ...(openOnLeft
+              ? { right: `${Math.max(10, vw - pos.x + 10)}px` }
+              : { left: `${Math.max(10, pos.x + ORB_SIZE + 10)}px` }),
+          }}
+          className="fixed z-40 h-[36px] px-3 rounded-full bg-[#162d4b] dark:bg-slate-900 text-white border border-white/20 dark:border-slate-700 shadow-xl inline-flex items-center gap-1.5 whitespace-nowrap pointer-events-none"
+        >
+          <Mic className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          <span className="text-xs font-extrabold">Hold to Speak</span>
+        </div>
       )}
 
-      {/* Draggable Multifunctional Denzel Orb (Tap: Quick Fill · Hold & release: Enlarged Push-to-talk · Drag: Move) */}
+      {/* Draggable Multifunctional Denzel Orb (Tap: Mic Permission + Hold to Speak · Hold & release: Enlarged Push-to-talk · Drag: Move) */}
       <button
         type="button"
-        title="Tap for Quick Fill · Hold to speak (release to send) · Drag to move"
+        title="Tap to enable mic · Hold to speak (release to send) · Drag to move"
         aria-label={
           orbPhase === 'recording'
             ? 'Release to stop recording and analyze'
             : orbPhase === 'grafting'
               ? 'Stop Denzel'
               : orbPhase === 'sorted'
-                ? 'Denzel sorted — hold to speak or tap for Quick Fill'
-                : 'Hold to speak or tap for Quick Fill'
+                ? 'Denzel sorted — hold to speak'
+                : 'Hold to speak or tap to allow microphone'
         }
         onPointerDown={(e) => {
           if (e.pointerType === 'mouse' && e.button !== 0) return;

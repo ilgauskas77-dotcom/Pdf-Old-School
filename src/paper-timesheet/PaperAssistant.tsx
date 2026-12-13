@@ -14,7 +14,6 @@ import {
   RotateCcw,
   Send,
   Share2,
-  Square,
   X,
 } from 'lucide-react';
 import {
@@ -279,13 +278,50 @@ const DAY_FIELD_SHORT_LABELS: Record<keyof PaperDayRow, string> = {
   pmWork: 'PM work',
 };
 
-function hapticTap(ms = 12): void {
+function hapticTap(pattern: number | number[] = 12): void {
   if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
     try {
-      navigator.vibrate(ms);
+      navigator.vibrate(pattern);
     } catch {
       // ignore unsupported vibration
     }
+  }
+}
+
+function playReadyToSpeakCue(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(587.33, now);
+    osc.frequency.exponentialRampToValueAtTime(880, now + 0.055);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.exponentialRampToValueAtTime(0.055, now + 0.014);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.09);
+
+    window.setTimeout(() => {
+      try {
+        void ctx.close();
+      } catch {
+        // ignore close errors
+      }
+    }, 180);
+  } catch {
+    // ignore unsupported Web Audio
   }
 }
 
@@ -1468,6 +1504,16 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         return;
       }
 
+      playReadyToSpeakCue();
+      hapticTap([24, 34, 24]);
+      await new Promise((resolve) => window.setTimeout(resolve, 90));
+
+      if (!isHoldActiveRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        setOrbPhase('idle');
+        return;
+      }
+
       const mimeType = pickSupportedAudioMimeType();
       const options: MediaRecorderOptions = { audioBitsPerSecond: 16000 };
       if (mimeType) options.mimeType = mimeType;
@@ -1505,7 +1551,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       recorder.start(250);
       setOrbPhase('recording');
       setRecordSeconds(0);
-      hapticTap(14);
       startLiveAudioVisualizer(stream);
 
       recordTimerRef.current = window.setInterval(() => {
@@ -1810,8 +1855,8 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             aria-label="Release to send voice command"
             className="min-h-[40px] px-3 rounded-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-extrabold shadow-xl inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer active:scale-95 transition-transform"
           >
-            <Square className="w-3 h-3 fill-rose-600 text-rose-600 dark:fill-rose-400 dark:text-rose-400 shrink-0" />
-            <span>Release to send</span>
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+            <span>{recordSeconds < 2 ? 'Speak now · Release' : 'Listening · Release'}</span>
           </button>
         </div>
       )}
@@ -2097,7 +2142,8 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                   <span>Fix &amp; Learn</span>
                 </button>
               )}
-              {onOpenBrain && (resultToast.isSortedSuccess || resultToast.isChat) && (
+              {onOpenBrain &&
+                (resultToast.isSortedSuccess || resultToast.isChat || resultToast.canRetry) && (
                 <button
                   type="button"
                   onClick={() => {
@@ -2111,7 +2157,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                   }`}
                 >
                   <Brain className="w-3 h-3" />
-                  <span>Brain</span>
+                  <span>{resultToast.canRetry ? 'Templates' : 'Brain'}</span>
                 </button>
               )}
               {(resultToast.action === 'share' ||
@@ -2253,7 +2299,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                 suppressNextClickRef.current = true;
                 void startRecording();
               }
-            }, 200);
+            }, 170);
           }
           try {
             e.currentTarget.setPointerCapture(e.pointerId);
@@ -2267,7 +2313,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           if (d.holdRecordingStarted) return;
           const dx = e.clientX - d.startX;
           const dy = e.clientY - d.startY;
-          if (!d.moved && Math.hypot(dx, dy) > 8) {
+          if (!d.moved && Math.hypot(dx, dy) > 14) {
             d.moved = true;
             cancelVoiceHoldTimer();
           }

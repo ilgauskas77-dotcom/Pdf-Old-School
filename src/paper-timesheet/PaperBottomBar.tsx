@@ -297,7 +297,7 @@ export const PaperBottomBar: React.FC<PaperBottomBarProps> = ({
                 <div className="flex-1 min-h-0 flex flex-col gap-2">
                   <div className="flex items-center justify-between gap-2 shrink-0">
                     <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Last {weeksHistory.length}/8 saved weeks
+                      Last {weeksHistory.length}/24 saved weeks
                     </span>
                     <button
                       type="button"

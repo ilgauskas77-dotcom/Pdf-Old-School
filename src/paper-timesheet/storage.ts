@@ -678,7 +678,7 @@ export function loadPaperWeeksHistory(): PaperSavedWeek[] {
         totalLodge: typeof item.totalLodge === 'string' ? item.totalLodge : '£0',
         sheet: normalisePaperAppSheet(item.sheet),
       }))
-      .slice(0, 8);
+      .slice(0, 24);
   } catch {
     return [];
   }
@@ -720,7 +720,7 @@ export function savePaperWeekSnapshot(sheet: PaperSheetData): PaperSavedWeek[] {
   };
 
   const filtered = currentList.filter((item) => item.id !== entry.id);
-  const next = [entry, ...filtered].slice(0, 8);
+  const next = [entry, ...filtered].slice(0, 24);
   try {
     localStorage.setItem(PAPER_HISTORY_KEY, JSON.stringify(next));
   } catch {
@@ -1818,5 +1818,83 @@ export function removeDenzelWeeklyTemplateById(id: string): DenzelWeeklyTemplate
   }
   return next;
 }
+
+export function applyWeeklyTemplateToSheet(
+  sheet: PaperSheetData,
+  template: DenzelWeeklyTemplate,
+  mode: 'empty-only' | 'replace' = 'empty-only'
+): { nextSheet: PaperSheetData; appliedCount: number } {
+  const next = clonePaperSheet(sheet);
+  let appliedCount = 0;
+
+  for (const tplDay of template.days) {
+    const row = next.days[tplDay.dayIndex];
+    if (!row) continue;
+
+    const nextAm = stripLinksAndSanitizeWork(tplDay.amWork);
+    const nextPm = stripLinksAndSanitizeWork(tplDay.pmWork);
+    let touched = false;
+
+    if (nextAm && (mode === 'replace' || !row.amWork.trim())) {
+      if (row.amWork.trim() !== nextAm) {
+        row.amWork = nextAm;
+        touched = true;
+      }
+    }
+
+    if (nextPm && (mode === 'replace' || !row.pmWork.trim())) {
+      if (row.pmWork.trim() !== nextPm) {
+        row.pmWork = nextPm;
+        touched = true;
+      }
+    }
+
+    if (touched) appliedCount += 1;
+  }
+
+  return { nextSheet: next, appliedCount };
+}
+
+export function parseWeekCommencingMonthKey(
+  weekCommencing: string,
+  fallbackSavedAt?: string
+): { monthKey: string; monthLabel: string; sortDateMs: number } {
+  const trimmed = weekCommencing.trim();
+  let parsed: Date | null = null;
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const d = new Date(`${trimmed}T12:00:00`);
+    if (!Number.isNaN(d.getTime())) parsed = d;
+  } else {
+    const slash = /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/.exec(trimmed);
+    if (slash) {
+      const day = Number.parseInt(slash[1], 10);
+      const month = Number.parseInt(slash[2], 10);
+      const yearRaw = Number.parseInt(slash[3], 10);
+      const year = yearRaw < 100 ? 2000 + yearRaw : yearRaw;
+      const d = new Date(year, month - 1, day, 12, 0, 0);
+      if (!Number.isNaN(d.getTime())) parsed = d;
+    } else if (trimmed) {
+      const d = new Date(trimmed);
+      if (!Number.isNaN(d.getTime())) parsed = d;
+    }
+  }
+
+  if (!parsed && fallbackSavedAt) {
+    const fb = new Date(fallbackSavedAt);
+    if (!Number.isNaN(fb.getTime())) parsed = fb;
+  }
+
+  const finalDate = parsed ?? new Date();
+  const y = finalDate.getFullYear();
+  const m = finalDate.getMonth() + 1;
+  const monthKey = `${y}-${String(m).padStart(2, '0')}`;
+  const monthLabel = finalDate.toLocaleDateString('en-GB', {
+    month: 'long',
+    year: 'numeric',
+  });
+  return { monthKey, monthLabel, sortDateMs: finalDate.getTime() };
+}
+
 
 

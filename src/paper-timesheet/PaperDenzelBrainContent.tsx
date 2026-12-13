@@ -1,7 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { Brain, CheckCircle2, MessageSquareOff, Plus, Sparkles, Trash2 } from 'lucide-react';
+import {
+  Brain,
+  CheckCircle2,
+  MessageSquareOff,
+  Plus,
+  Sparkles,
+  Trash2,
+  Wand2,
+} from 'lucide-react';
 import {
   DENZEL_BRAIN_UPDATED_EVENT,
+  applyWeeklyTemplateToSheet,
   clearDenzelChatHistory,
   loadDenzelChatHistory,
   loadDenzelCorrections,
@@ -12,13 +21,21 @@ import {
   saveDenzelCorrections,
   saveDenzelMemoryList,
 } from './storage';
-import type { DenzelCorrection, DenzelWeeklyTemplate } from './types';
+import type { DenzelCorrection, DenzelWeeklyTemplate, PaperSheetData } from './types';
 
 interface PaperDenzelBrainContentProps {
   open: boolean;
+  sheet?: PaperSheetData;
+  onUpdateSheet?: (next: PaperSheetData) => void;
+  onCloseTools?: () => void;
 }
 
-export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = ({ open }) => {
+export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = ({
+  open,
+  sheet,
+  onUpdateSheet,
+  onCloseTools,
+}) => {
   const [memory, setMemory] = useState<string[]>(() => loadDenzelMemoryList());
   const [corrections, setCorrections] = useState<DenzelCorrection[]>(() => loadDenzelCorrections());
   const [templates, setTemplates] = useState<DenzelWeeklyTemplate[]>(() =>
@@ -29,6 +46,8 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
   const [newRule, setNewRule] = useState('');
   const [wrongInput, setWrongInput] = useState('');
   const [rightInput, setRightInput] = useState('');
+  const [confirmApplyTplId, setConfirmApplyTplId] = useState<string | null>(null);
+  const [applyFeedback, setApplyFeedback] = useState('');
 
   const syncFromStorage = () => {
     setMemory(loadDenzelMemoryList());
@@ -40,6 +59,8 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
   useEffect(() => {
     if (!open) return;
     syncFromStorage();
+    setConfirmApplyTplId(null);
+    setApplyFeedback('');
     window.addEventListener(DENZEL_BRAIN_UPDATED_EVENT, syncFromStorage);
     return () => window.removeEventListener(DENZEL_BRAIN_UPDATED_EVENT, syncFromStorage);
   }, [open]);
@@ -80,6 +101,43 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
 
   const handleDeleteTemplate = (id: string) => {
     setTemplates(removeDenzelWeeklyTemplateById(id));
+    if (confirmApplyTplId === id) setConfirmApplyTplId(null);
+  };
+
+  const executeApplyTemplate = (
+    tpl: DenzelWeeklyTemplate,
+    mode: 'empty-only' | 'replace'
+  ) => {
+    if (!sheet || !onUpdateSheet) return;
+    const { nextSheet, appliedCount } = applyWeeklyTemplateToSheet(sheet, tpl, mode);
+    setConfirmApplyTplId(null);
+    if (appliedCount === 0) {
+      setApplyFeedback(
+        mode === 'empty-only'
+          ? `${tpl.name}: all target days already have jobs.`
+          : `${tpl.name}: week already matches this template.`
+      );
+      return;
+    }
+    onUpdateSheet(nextSheet);
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(14);
+    }
+    onCloseTools?.();
+  };
+
+  const handlePressFillWeek = (tpl: DenzelWeeklyTemplate) => {
+    if (!sheet || !onUpdateSheet) return;
+    setApplyFeedback('');
+    const hasExistingJobs = tpl.days.some((d) => {
+      const row = sheet.days[d.dayIndex];
+      return Boolean(row && (row.amWork.trim() || row.pmWork.trim()));
+    });
+    if (hasExistingJobs) {
+      setConfirmApplyTplId((cur) => (cur === tpl.id ? null : tpl.id));
+      return;
+    }
+    executeApplyTemplate(tpl, 'empty-only');
   };
 
   return (
@@ -117,8 +175,14 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span>Weekly Work Templates</span>
           </h3>
-          <span className="text-[10px] font-semibold text-slate-400">On Send PDF</span>
+          <span className="text-[10px] font-semibold text-slate-400">1-tap offline fill</span>
         </div>
+
+        {applyFeedback && (
+          <div className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 px-2.5 py-1.5 text-[11px] font-bold text-amber-900 dark:text-amber-200">
+            {applyFeedback}
+          </div>
+        )}
 
         {templates.length === 0 ? (
           <p className="text-[11px] text-slate-500 dark:text-slate-400 rounded-xl border border-dashed border-slate-200 dark:border-slate-700 px-3 py-2">
@@ -127,39 +191,80 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
           </p>
         ) : (
           <div className="space-y-1.5">
-            {[...templates].reverse().map((tpl) => (
-              <div
-                key={tpl.id}
-                className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 px-2.5 py-2 flex items-start justify-between gap-2"
-              >
-                <div className="min-w-0 text-[11px] leading-snug space-y-1">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="font-extrabold text-slate-900 dark:text-white">
-                      {tpl.name}
-                    </span>
-                    <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
-                      {tpl.dayCount}d{tpl.confirmedCount > 1 ? ` · ×${tpl.confirmedCount}` : ''}
-                    </span>
+            {[...templates].reverse().map((tpl) => {
+              const isConfirming = confirmApplyTplId === tpl.id;
+              return (
+                <div
+                  key={tpl.id}
+                  className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 px-2.5 py-2 space-y-2"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 text-[11px] leading-snug space-y-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-extrabold text-slate-900 dark:text-white">
+                          {tpl.name}
+                        </span>
+                        <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                          {tpl.dayCount}d{tpl.confirmedCount > 1 ? ` · ×${tpl.confirmedCount}` : ''}
+                        </span>
+                      </div>
+                      {tpl.recurringWorks.length > 0 && (
+                        <div className="text-[10px] font-semibold text-slate-700 dark:text-slate-200 line-clamp-1">
+                          Recurring: {tpl.recurringWorks.join(' · ')}
+                        </div>
+                      )}
+                      <div className="text-[10px] text-slate-600 dark:text-slate-300 line-clamp-2">
+                        {tpl.summary}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {sheet && onUpdateSheet && (
+                        <button
+                          type="button"
+                          onClick={() => handlePressFillWeek(tpl)}
+                          className="min-h-[28px] px-2.5 rounded-lg bg-[#162d4b] hover:bg-[#1e3d66] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Wand2 className="w-3 h-3" />
+                          <span>Fill Week</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteTemplate(tpl.id)}
+                        aria-label={`Delete ${tpl.name}`}
+                        className="min-h-[28px] min-w-[28px] rounded-lg flex items-center justify-center text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
-                  {tpl.recurringWorks.length > 0 && (
-                    <div className="text-[10px] font-semibold text-slate-700 dark:text-slate-200 line-clamp-1">
-                      Recurring: {tpl.recurringWorks.join(' · ')}
+
+                  {isConfirming && (
+                    <div className="pt-1.5 border-t border-emerald-200/70 dark:border-emerald-800/50 flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                        Some days already have jobs:
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => executeApplyTemplate(tpl, 'empty-only')}
+                          className="min-h-[28px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                        >
+                          Fill empty
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => executeApplyTemplate(tpl, 'replace')}
+                          className="min-h-[28px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-extrabold cursor-pointer"
+                        >
+                          Replace jobs
+                        </button>
+                      </div>
                     </div>
                   )}
-                  <div className="text-[10px] text-slate-600 dark:text-slate-300 line-clamp-2">
-                    {tpl.summary}
-                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleDeleteTemplate(tpl.id)}
-                  aria-label={`Delete ${tpl.name}`}
-                  className="min-h-[28px] min-w-[28px] rounded-lg flex items-center justify-center text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

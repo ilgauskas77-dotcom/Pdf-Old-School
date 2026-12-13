@@ -3,6 +3,9 @@ import {
   Brain,
   Briefcase,
   Calculator,
+  CalendarRange,
+  ChevronLeft,
+  ChevronRight,
   MapPin,
   X,
 } from 'lucide-react';
@@ -16,9 +19,12 @@ import {
   findNextMissingPaperWorkSlot,
   formatHoursDisplay,
   formatLodgeDisplay,
+  formatPaperDuration,
   loadPaperHourlyRate,
+  loadPaperWeeksHistory,
   parseHoursToMinutes,
   parseNumericCell,
+  parseWeekCommencingMonthKey,
   savePaperHourlyRate,
 } from './storage';
 import type { PaperDayRow, PaperSheetData, PenInkColor } from './types';
@@ -35,6 +41,18 @@ interface PaperToolsSheetProps {
   onUpdateSheet: (next: PaperSheetData) => void;
 }
 
+interface ParsedSavedWeekStats {
+  id: string;
+  weekCommencing: string;
+  monthKey: string;
+  monthLabel: string;
+  sortDateMs: number;
+  minutes: number;
+  lodge: number;
+  hoursLabel: string;
+  lodgeLabel: string;
+}
+
 export const PaperToolsSheet: React.FC<PaperToolsSheetProps> = ({
   open,
   sheet,
@@ -48,10 +66,12 @@ export const PaperToolsSheet: React.FC<PaperToolsSheetProps> = ({
   const [selectedDay, setSelectedDay] = useState<number>(0);
   const [workSlot, setWorkSlot] = useState<WorkSlot>('amWork');
   const [hourlyRate, setHourlyRate] = useState<number>(() => loadPaperHourlyRate());
+  const [selectedMonthKey, setSelectedMonthKey] = useState<string>('latest');
 
   useEffect(() => {
     if (!open) return;
     setTab(initialTab);
+    setSelectedMonthKey('latest');
 
     if (initialTab === 'sites') {
       if (initialFocus) {
@@ -121,6 +141,50 @@ export const PaperToolsSheet: React.FC<PaperToolsSheetProps> = ({
 
   const totals = useMemo(() => computePaperAppTotals(sheet), [sheet]);
 
+  const monthlyArchive = useMemo(() => {
+    if (!open) {
+      return {
+        weeks: [] as ParsedSavedWeekStats[],
+        months: [] as Array<{ key: string; label: string }>,
+      };
+    }
+    const rawWeeks = loadPaperWeeksHistory();
+    const parsed: ParsedSavedWeekStats[] = rawWeeks
+      .map((w) => {
+        const meta = parseWeekCommencingMonthKey(w.weekCommencing, w.savedAt);
+        const sheetTotals = computePaperAppTotals(w.sheet);
+        const parsedMins =
+          parseHoursToMinutes(w.totalHours) ?? Math.round(sheetTotals.hoursTotal * 60);
+        const parsedLodge = w.totalLodge.trim()
+          ? parseNumericCell(w.totalLodge)
+          : sheetTotals.lodgeTotal;
+        return {
+          id: w.id,
+          weekCommencing: w.weekCommencing || 'Saved week',
+          monthKey: meta.monthKey,
+          monthLabel: meta.monthLabel,
+          sortDateMs: meta.sortDateMs,
+          minutes: parsedMins,
+          lodge: parsedLodge,
+          hoursLabel: formatPaperDuration(parsedMins),
+          lodgeLabel: `£${Math.round(parsedLodge)}`,
+        };
+      })
+      .sort((a, b) => b.sortDateMs - a.sortDateMs);
+
+    const monthMap = new Map<string, string>();
+    for (const item of parsed) {
+      if (!monthMap.has(item.monthKey)) {
+        monthMap.set(item.monthKey, item.monthLabel);
+      }
+    }
+    const months = Array.from(monthMap.entries())
+      .map(([key, label]) => ({ key, label }))
+      .sort((a, b) => b.key.localeCompare(a.key));
+
+    return { weeks: parsed, months };
+  }, [open]);
+
   if (!open) return null;
 
   const applyInkColor = (color: PenInkColor) => {
@@ -137,6 +201,28 @@ export const PaperToolsSheet: React.FC<PaperToolsSheetProps> = ({
   const grossPay = effectiveHours * hourlyRate;
   const cisDeduction = grossPay * 0.2;
   const netEstimated = grossPay - cisDeduction + effectiveLodge;
+
+  const activeMonthKey =
+    selectedMonthKey === 'all'
+      ? 'all'
+      : selectedMonthKey === 'latest' ||
+          !monthlyArchive.months.some((m) => m.key === selectedMonthKey)
+        ? monthlyArchive.months[0]?.key ?? 'all'
+        : selectedMonthKey;
+
+  const activeMonthIdx = monthlyArchive.months.findIndex((m) => m.key === activeMonthKey);
+  const filteredSavedWeeks =
+    activeMonthKey === 'all'
+      ? monthlyArchive.weeks
+      : monthlyArchive.weeks.filter((w) => w.monthKey === activeMonthKey);
+
+  const summaryMinutes = filteredSavedWeeks.reduce((acc, w) => acc + w.minutes, 0);
+  const summaryLodge = filteredSavedWeeks.reduce((acc, w) => acc + w.lodge, 0);
+  const summaryNet = (summaryMinutes / 60) * hourlyRate * 0.8 + summaryLodge;
+  const activeMonthLabel =
+    activeMonthKey === 'all'
+      ? `All (${monthlyArchive.weeks.length} wks)`
+      : monthlyArchive.months[activeMonthIdx]?.label ?? 'Monthly';
 
   const tabs: Array<{
     id: ToolTab;
@@ -168,7 +254,7 @@ export const PaperToolsSheet: React.FC<PaperToolsSheetProps> = ({
         className={`fixed left-2 right-2 sm:left-1/2 sm:-translate-x-1/2 sm:w-full sm:max-w-md z-50 bottom-[calc(4.35rem+env(safe-area-inset-bottom,0px))] ${
           isExpandedListTab
             ? 'h-[min(560px,calc(100dvh-5.5rem-env(safe-area-inset-bottom,0px)))]'
-            : 'h-[282px]'
+            : 'h-[min(460px,calc(100dvh-5.5rem-env(safe-area-inset-bottom,0px)))]'
         } max-h-[calc(100dvh-5.5rem-env(safe-area-inset-bottom,0px))] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden transition-[height] duration-150`}
       >
         <div className="px-3.5 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
@@ -177,7 +263,7 @@ export const PaperToolsSheet: React.FC<PaperToolsSheetProps> = ({
               Tools
             </h2>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Pay, ink, works, sites &amp; Denzel brain
+              Pay, monthly totals, works, sites &amp; Denzel brain
             </p>
           </div>
           <button
@@ -214,7 +300,12 @@ export const PaperToolsSheet: React.FC<PaperToolsSheetProps> = ({
         </div>
 
         {tab === 'brain' ? (
-          <PaperDenzelBrainContent open={open} />
+          <PaperDenzelBrainContent
+            open={open}
+            sheet={sheet}
+            onUpdateSheet={onUpdateSheet}
+            onCloseTools={onClose}
+          />
         ) : isExpandedListTab ? (
           <PaperWorkSitesContent
             open={open}
@@ -228,103 +319,230 @@ export const PaperToolsSheet: React.FC<PaperToolsSheetProps> = ({
             onClose={onClose}
           />
         ) : (
-          <div className="flex-1 overflow-y-auto p-3 space-y-2">
+          <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2.5">
             {tab === 'pay' && (
-              <div className="space-y-2">
-                <div className="grid grid-cols-3 gap-2">
-                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 px-2.5 py-1.5">
-                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                      Days
+              <>
+                <div className="space-y-2">
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 px-2.5 py-1.5">
+                      <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        Days
+                      </div>
+                      <div className="text-sm font-extrabold tabular-nums text-slate-900 dark:text-white">
+                        {totals.workedDays}
+                      </div>
                     </div>
-                    <div className="text-sm font-extrabold tabular-nums text-slate-900 dark:text-white">
-                      {totals.workedDays}
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 px-2.5 py-1.5">
+                      <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        Hours
+                      </div>
+                      <div className="text-sm font-extrabold tabular-nums text-slate-900 dark:text-white">
+                        {formatHoursDisplay(sheet.totalHours.trim() || totals.autoHours || '0h')}
+                      </div>
                     </div>
-                  </div>
-                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 px-2.5 py-1.5">
-                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                      Hours
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 px-2.5 py-1.5">
+                      <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        Lodge
+                      </div>
+                      <div className="text-sm font-extrabold tabular-nums text-slate-900 dark:text-white">
+                        {formatLodgeDisplay(sheet.totalLodge.trim() || totals.autoLodge || '£0')}
+                      </div>
                     </div>
-                    <div className="text-sm font-extrabold tabular-nums text-slate-900 dark:text-white">
-                      {formatHoursDisplay(sheet.totalHours.trim() || totals.autoHours || '0h')}
-                    </div>
-                  </div>
-                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 px-2.5 py-1.5">
-                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                      Lodge
-                    </div>
-                    <div className="text-sm font-extrabold tabular-nums text-slate-900 dark:text-white">
-                      {formatLodgeDisplay(sheet.totalLodge.trim() || totals.autoLodge || '£0')}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 px-2.5 py-1.5 flex items-center justify-between gap-2">
-                    <label
-                      htmlFor="paper-rate-input"
-                      className="text-[11px] font-bold leading-tight text-slate-700 dark:text-slate-200"
-                    >
-                      Hourly rate
-                      <span className="block text-[10px] font-medium text-slate-400">£ / hr</span>
-                    </label>
-                    <input
-                      id="paper-rate-input"
-                      type="number"
-                      min={1}
-                      max={250}
-                      step="0.5"
-                      value={hourlyRate}
-                      onChange={(e) => {
-                        const val = Math.max(0, Number(e.target.value) || 0);
-                        setHourlyRate(val);
-                        savePaperHourlyRate(val);
-                      }}
-                      className="w-16 min-h-[34px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-right text-sm font-bold tabular-nums"
-                    />
                   </div>
 
-                  <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 px-2.5 py-1.5 flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
-                      Total
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 px-2.5 py-1.5 flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="paper-rate-input"
+                        className="text-[11px] font-bold leading-tight text-slate-700 dark:text-slate-200"
+                      >
+                        Hourly rate
+                        <span className="block text-[10px] font-medium text-slate-400">£ / hr</span>
+                      </label>
+                      <input
+                        id="paper-rate-input"
+                        type="number"
+                        min={1}
+                        max={250}
+                        step="0.5"
+                        value={hourlyRate}
+                        onChange={(e) => {
+                          const val = Math.max(0, Number(e.target.value) || 0);
+                          setHourlyRate(val);
+                          savePaperHourlyRate(val);
+                        }}
+                        className="w-16 min-h-[34px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-right text-sm font-bold tabular-nums"
+                      />
+                    </div>
+
+                    <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 px-2.5 py-1.5 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                        Week Net
+                      </span>
+                      <span className="text-base font-extrabold tabular-nums text-emerald-700 dark:text-emerald-400">
+                        £{netEstimated.toFixed(2)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 px-3 py-1.5 flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-700 dark:text-slate-200 shrink-0">
+                      Pen ink
                     </span>
-                    <span className="text-base font-extrabold tabular-nums text-emerald-700 dark:text-emerald-400">
-                      £{netEstimated.toFixed(2)}
-                    </span>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => applyInkColor('blue')}
+                        className={`min-h-[32px] px-3 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
+                          sheet.inkColor === 'blue'
+                            ? 'border-blue-600 bg-blue-50 text-blue-900 dark:bg-blue-950/40 dark:text-blue-200'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        <span className="w-2.5 h-2.5 rounded-full bg-[#173b8f]" />
+                        Blue
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyInkColor('black')}
+                        className={`min-h-[32px] px-3 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
+                          sheet.inkColor === 'black'
+                            ? 'border-zinc-900 bg-zinc-100 text-zinc-900 dark:border-zinc-300 dark:bg-zinc-800 dark:text-white'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        <span className="w-2.5 h-2.5 rounded-full bg-zinc-900 dark:bg-zinc-200" />
+                        Black
+                      </button>
+                    </div>
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 px-3 py-1.5 flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-slate-700 dark:text-slate-200 shrink-0">
-                    Pen ink
-                  </span>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => applyInkColor('blue')}
-                      className={`min-h-[32px] px-3 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
-                        sheet.inkColor === 'blue'
-                          ? 'border-blue-600 bg-blue-50 text-blue-900 dark:bg-blue-950/40 dark:text-blue-200'
-                          : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      <span className="w-2.5 h-2.5 rounded-full bg-[#173b8f]" />
-                      Blue
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => applyInkColor('black')}
-                      className={`min-h-[32px] px-3 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
-                        sheet.inkColor === 'black'
-                          ? 'border-zinc-900 bg-zinc-100 text-zinc-900 dark:border-zinc-300 dark:bg-zinc-800 dark:text-white'
-                          : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      <span className="w-2.5 h-2.5 rounded-full bg-zinc-900 dark:bg-zinc-200" />
-                      Black
-                    </button>
+                {/* Monthly & Saved Weeks Summary */}
+                <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <CalendarRange className="w-3.5 h-3.5 text-[#162d4b] dark:text-amber-400 shrink-0" />
+                      <span className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                        Monthly Summary
+                      </span>
+                    </div>
+
+                    {monthlyArchive.months.length > 0 && (
+                      <div className="flex items-center gap-1 shrink-0">
+                        {monthlyArchive.months.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSelectedMonthKey((cur) =>
+                                cur === 'all' ? 'latest' : 'all'
+                              )
+                            }
+                            className={`min-h-[26px] px-2 rounded-lg border text-[10px] font-extrabold cursor-pointer ${
+                              activeMonthKey === 'all'
+                                ? 'border-[#162d4b] bg-[#162d4b] text-white dark:border-amber-500 dark:bg-amber-500 dark:text-slate-950'
+                                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+                            }`}
+                          >
+                            All
+                          </button>
+                        )}
+                        <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+                          <button
+                            type="button"
+                            disabled={
+                              activeMonthKey === 'all' ||
+                              activeMonthIdx < 0 ||
+                              activeMonthIdx >= monthlyArchive.months.length - 1
+                            }
+                            onClick={() => {
+                              const older = monthlyArchive.months[activeMonthIdx + 1];
+                              if (older) setSelectedMonthKey(older.key);
+                            }}
+                            aria-label="Previous month"
+                            className="min-h-[26px] min-w-[24px] flex items-center justify-center text-slate-600 dark:text-slate-300 disabled:opacity-30 cursor-pointer"
+                          >
+                            <ChevronLeft className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="px-1.5 text-[10px] font-extrabold text-slate-800 dark:text-slate-100 whitespace-nowrap">
+                            {activeMonthLabel}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={activeMonthKey === 'all' || activeMonthIdx <= 0}
+                            onClick={() => {
+                              const newer = monthlyArchive.months[activeMonthIdx - 1];
+                              if (newer) setSelectedMonthKey(newer.key);
+                            }}
+                            aria-label="Next month"
+                            className="min-h-[26px] min-w-[24px] flex items-center justify-center text-slate-600 dark:text-slate-300 disabled:opacity-30 cursor-pointer"
+                          >
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
-                </div>
-              </div>
+
+                  {monthlyArchive.weeks.length === 0 ? (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Saved and shared weeks appear here automatically with monthly hours, lodge,
+                      and CIS net totals.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/80 px-2 py-1">
+                          <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                            Hours ({filteredSavedWeeks.length}w)
+                          </div>
+                          <div className="text-xs font-extrabold tabular-nums text-slate-900 dark:text-white">
+                            {formatPaperDuration(summaryMinutes)}
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/80 px-2 py-1">
+                          <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                            Lodge
+                          </div>
+                          <div className="text-xs font-extrabold tabular-nums text-slate-900 dark:text-white">
+                            £{Math.round(summaryLodge)}
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-900/60 px-2 py-1">
+                          <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                            Est. Net
+                          </div>
+                          <div className="text-xs font-extrabold tabular-nums text-emerald-700 dark:text-emerald-400">
+                            £{summaryNet.toFixed(2)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1 max-h-24 overflow-y-auto pr-0.5">
+                        {filteredSavedWeeks.map((w) => {
+                          const wkNet = (w.minutes / 60) * hourlyRate * 0.8 + w.lodge;
+                          return (
+                            <div
+                              key={w.id}
+                              className="flex items-center justify-between gap-2 text-[11px] px-2 py-1 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-slate-200/60 dark:border-slate-800"
+                            >
+                              <span className="font-bold text-slate-700 dark:text-slate-200 truncate">
+                                {w.weekCommencing}
+                              </span>
+                              <span className="font-semibold tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                                {w.hoursLabel} · {w.lodgeLabel} ·{' '}
+                                <span className="font-extrabold text-emerald-700 dark:text-emerald-400">
+                                  £{wkNet.toFixed(0)}
+                                </span>
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
+                </section>
+              </>
             )}
           </div>
         )}

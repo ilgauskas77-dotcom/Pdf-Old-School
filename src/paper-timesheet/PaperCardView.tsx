@@ -62,6 +62,8 @@ export const PaperCardView: React.FC<PaperCardViewProps> = ({
     return firstIncomplete >= 0 ? firstIncomplete : 0;
   });
   const [copyToast, setCopyToast] = useState('');
+  const [multiCopyOpen, setMultiCopyOpen] = useState(false);
+  const [copyTargets, setCopyTargets] = useState<number[]>([]);
 
   const totals = computePaperAppTotals(sheet);
   const row = sheet.days[selectedDay] ?? blankPaperRow();
@@ -133,6 +135,43 @@ export const PaperCardView: React.FC<PaperCardViewProps> = ({
     }
     onCommitSheet(next);
     showQuickCopyNote('Site copied to Mon–Fri');
+  };
+
+  const handleCopyDayToIndices = (indices: number[], customLabel?: string) => {
+    const valid = indices.filter((i) => i >= 0 && i <= 6 && i !== selectedDay);
+    if (valid.length === 0) return;
+    const next = clonePaperSheet(sheet);
+    for (const idx of valid) {
+      next.days[idx] = { ...row };
+    }
+    next.totalHours = '';
+    next.totalLodge = '';
+    onCommitSheet(next);
+    setMultiCopyOpen(false);
+    setCopyTargets([]);
+    showQuickCopyNote(
+      customLabel ||
+        (valid.length === 1
+          ? `Copied to ${PAPER_SHORT_DAYS[valid[0]]}`
+          : `Copied to ${valid.length} days`)
+    );
+  };
+
+  const toggleMultiCopyOpen = () => {
+    setMultiCopyOpen((open) => {
+      if (!open) {
+        const defaults = [0, 1, 2, 3, 4].filter((i) => i > selectedDay);
+        setCopyTargets(defaults);
+      }
+      return !open;
+    });
+  };
+
+  const toggleCopyTargetDay = (idx: number) => {
+    if (idx === selectedDay) return;
+    setCopyTargets((cur) =>
+      cur.includes(idx) ? cur.filter((d) => d !== idx) : [...cur, idx].sort((a, b) => a - b)
+    );
   };
 
   const handleClearDay = () => {
@@ -319,6 +358,18 @@ export const PaperCardView: React.FC<PaperCardViewProps> = ({
               )}
               <button
                 type="button"
+                onClick={toggleMultiCopyOpen}
+                className={`min-h-[32px] px-2 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer ${
+                  multiCopyOpen
+                    ? 'border-[#162d4b] bg-[#162d4b] text-white dark:border-amber-500 dark:bg-amber-500 dark:text-slate-950'
+                    : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                <Copy className="w-3 h-3" />
+                <span>Copy to...</span>
+              </button>
+              <button
+                type="button"
                 onClick={handleClearDay}
                 aria-label={`Clear ${dayName}`}
                 className="min-h-[32px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 inline-flex items-center gap-1 cursor-pointer"
@@ -328,6 +379,88 @@ export const PaperCardView: React.FC<PaperCardViewProps> = ({
               </button>
             </div>
           </div>
+
+          {multiCopyOpen && (
+            <div className="rounded-xl border border-sky-200 dark:border-sky-900/70 bg-sky-50/60 dark:bg-sky-950/25 p-2.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span className="text-[11px] font-extrabold text-slate-800 dark:text-slate-100">
+                  Copy {PAPER_SHORT_DAYS[selectedDay]} to:
+                </span>
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleCopyDayToIndices([1, 2, 3], 'Copied to Tue–Thu')}
+                    className="min-h-[26px] px-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    Tue–Thu
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyDayToIndices([0, 1, 2, 3, 4], 'Copied to Mon–Fri')}
+                    className="min-h-[26px] px-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    Mon–Fri
+                  </button>
+                  {selectedDay < 4 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopyDayToIndices(
+                          [0, 1, 2, 3, 4].filter((i) => i > selectedDay),
+                          `Copied ${PAPER_SHORT_DAYS[selectedDay + 1]}–Fri`
+                        )
+                      }
+                      className="min-h-[26px] px-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                    >
+                      Rest of week
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-7 gap-1">
+                {PAPER_SHORT_DAYS.map((short, idx) => {
+                  const isSource = idx === selectedDay;
+                  const picked = copyTargets.includes(idx);
+                  return (
+                    <button
+                      key={`mc-${short}`}
+                      type="button"
+                      disabled={isSource}
+                      onClick={() => toggleCopyTargetDay(idx)}
+                      className={`min-h-[30px] rounded-lg text-[10px] font-extrabold cursor-pointer transition-colors ${
+                        isSource
+                          ? 'bg-slate-200/70 dark:bg-slate-800/40 text-slate-400 cursor-not-allowed'
+                          : picked
+                            ? 'bg-[#162d4b] text-white dark:bg-amber-500 dark:text-slate-950'
+                            : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                      }`}
+                    >
+                      {short}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setMultiCopyOpen(false)}
+                  className="min-h-[30px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] font-bold text-slate-600 dark:text-slate-300 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={copyTargets.length === 0}
+                  onClick={() => handleCopyDayToIndices(copyTargets)}
+                  className="min-h-[30px] px-3 rounded-lg bg-[#162d4b] hover:bg-[#1e3d66] disabled:opacity-40 text-white text-[11px] font-extrabold cursor-pointer"
+                >
+                  Copy ({copyTargets.length})
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Times + Quick Chips */}
           <div className="grid grid-cols-2 gap-2.5">
@@ -531,11 +664,22 @@ export const PaperCardView: React.FC<PaperCardViewProps> = ({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setDayTextField('pmWork', 'Continued with the morning’s work.', true)}
-                  className="min-h-[28px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px] font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                  onClick={() => {
+                    const phrase = 'Continued with the morning’s work.';
+                    setDayTextField(
+                      'pmWork',
+                      row.pmWork.trim() === phrase ? '' : phrase,
+                      true
+                    );
+                  }}
+                  className={`min-h-[28px] px-2 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                    row.pmWork.trim() === 'Continued with the morning’s work.'
+                      ? 'border-amber-400 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200'
+                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                  }`}
                 >
                   <Sparkles className="w-3 h-3 text-amber-500" />
-                  <span>Continued AM</span>
+                  <span>Same as AM</span>
                 </button>
                 <button
                   type="button"

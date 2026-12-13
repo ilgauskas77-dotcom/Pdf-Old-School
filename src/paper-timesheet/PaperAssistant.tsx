@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Eye,
   Loader2,
+  MessageCircle,
   Mic,
   RefreshCw,
   RotateCcw,
@@ -196,6 +197,7 @@ interface AssistantDayUpdate {
 
 interface AssistantApiResponse {
   understood?: boolean;
+  intentType?: 'timesheet' | 'chat' | 'unclear';
   reply?: string;
   action?: AssistantActionType;
   memorySave?: string[];
@@ -241,6 +243,7 @@ interface ResultToastState {
   isError?: boolean;
   isRepeat?: boolean;
   isLockout?: boolean;
+  isChat?: boolean;
 }
 
 export interface PaperDenzelAssistantProps {
@@ -577,6 +580,31 @@ const WAVE_BAR_CLASSES = [
   'animate-[pulse_0.65s_ease-in-out_0.15s_infinite] h-[9px]',
 ] as const;
 
+const REPEAT_BANTER_POOL = [
+  'Sorry, bab — sounds like a concrete mixer chewing bolts! Say it again?',
+  'Sorry, bab, me ears are full of plaster dust — repeat please?',
+  "Eh? Sorry, bab — couldn't hear ya over the imaginary Makita! Give us another go.",
+  "Sorry, bab, you're mumbling worse than the gaffer before his first brew! Repeat please.",
+  "Sorry, bab — missed that completely, me Brummie brain's still buffering!",
+] as const;
+
+const LOCKOUT_BANTER_POOL = [
+  "You're doing my head in, bab! Kettle's going on — I need a strong brew first, repeat again later!",
+  "Bloody hell, mate, three swings and three misses! I'm off for a builders' tea break — try again later!",
+  "Give over, bab! You're winding me up tighter than a rusty scaffold clamp — gonna grab a drink first!",
+  "Pack it in, mate, me ears are ringing like a Hilti drill on a Monday! Let me take a drink and repeat later!",
+] as const;
+
+function pickVariedLine(pool: readonly string[], lastIdxRef: React.MutableRefObject<number>): string {
+  if (pool.length <= 1) return pool[0] ?? '';
+  let idx = Math.floor(Math.random() * pool.length);
+  if (idx === lastIdxRef.current) {
+    idx = (idx + 1) % pool.length;
+  }
+  lastIdxRef.current = idx;
+  return pool[idx];
+}
+
 export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   visible,
   sheet,
@@ -606,6 +634,9 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const toastDismissTimerRef = useRef<number | null>(null);
   const cooldownTimerRef = useRef<number | null>(null);
   const consecutiveFailCountRef = useRef(0);
+  const lastRepeatBanterIdxRef = useRef(-1);
+  const lastLockoutBanterIdxRef = useRef(-1);
+  const lastLockoutMessageRef = useRef<string>(LOCKOUT_BANTER_POOL[0]);
   const cooldownSecondsRef = useRef(0);
   cooldownSecondsRef.current = cooldownSeconds;
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -905,7 +936,10 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         conflicts.length > 0 ||
         hasDayUpdates ||
         hasHeaderUpdates;
-      const wasUnderstood = data.understood !== false && hasAnyIntent;
+
+      const isPureChat =
+        data.understood !== false && data.intentType === 'chat' && !hasAnyIntent;
+      const wasUnderstood = data.understood !== false && (hasAnyIntent || isPureChat);
 
       if (conflicts.length > 0) {
         consecutiveFailCountRef.current = 0;
@@ -924,12 +958,14 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         consecutiveFailCountRef.current += 1;
         setOrbPhase('idle');
         if (consecutiveFailCountRef.current >= 3) {
+          const angryLine = pickVariedLine(LOCKOUT_BANTER_POOL, lastLockoutBanterIdxRef);
+          lastLockoutMessageRef.current = angryLine;
           startDrinkCooldown(10);
           hapticTap(35);
           showToast({
             id: Date.now(),
-            title: 'Denzel warning · Apsauga įjungta',
-            reply: "You're doing my head in! I need to take a drink first and repeat again later.",
+            title: 'Denzel · Tea break warning',
+            reply: angryLine,
             changes: [],
             conflicts: [],
             conflictStatus: 'kept',
@@ -939,10 +975,18 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             isLockout: true,
           });
         } else {
+          const apiRepeat =
+            typeof data.reply === 'string' &&
+            data.reply.trim().length > 18 &&
+            !/^repeat please/i.test(data.reply.trim()) &&
+            !/^sorted/i.test(data.reply.trim())
+              ? data.reply.trim()
+              : pickVariedLine(REPEAT_BANTER_POOL, lastRepeatBanterIdxRef);
+
           showToast({
             id: Date.now(),
-            title: 'Denzel',
-            reply: 'Sorry, bab, repeat please',
+            title: 'Sorry, bab · Repeat please',
+            reply: apiRepeat,
             changes: [],
             conflicts: [],
             conflictStatus: 'kept',
@@ -951,6 +995,23 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             isRepeat: true,
           });
         }
+      } else if (isPureChat) {
+        consecutiveFailCountRef.current = 0;
+        setOrbPhase('idle');
+        showToast({
+          id: Date.now(),
+          title: 'Denzel',
+          reply:
+            typeof data.reply === 'string' && data.reply.trim()
+              ? data.reply.trim()
+              : "Bostin', bab! Kettle's on and I'm ready to graft!",
+          changes: [],
+          conflicts: [],
+          conflictStatus: 'kept',
+          action: 'none',
+          canUndo: false,
+          isChat: true,
+        });
       } else {
         consecutiveFailCountRef.current = 0;
         setResultToast(null);
@@ -1018,8 +1079,8 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       hapticTap(25);
       showToast({
         id: Date.now(),
-        title: 'Denzel warning · Apsauga įjungta',
-        reply: "You're doing my head in! I need to take a drink first and repeat again later.",
+        title: 'Denzel · Tea break warning',
+        reply: lastLockoutMessageRef.current,
         changes: [],
         conflicts: [],
         conflictStatus: 'kept',
@@ -1274,22 +1335,26 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         </div>
       )}
 
-      {/* Floating Repeat / Warning / Conflict / Error Card */}
+      {/* Floating Repeat / Chat / Warning / Conflict / Error Card */}
       {resultToast && orbPhase !== 'recording' && orbPhase !== 'grafting' && (
         <div
           style={toastPositionStyle}
           className={`fixed inset-x-3 sm:left-auto sm:right-4 sm:w-[340px] z-40 rounded-2xl shadow-2xl p-3 space-y-2 border ${
             resultToast.isLockout
               ? 'bg-rose-50 dark:bg-rose-950/95 border-rose-500 dark:border-rose-600'
-              : resultToast.isRepeat
-                ? 'bg-white dark:bg-slate-900 border-amber-300 dark:border-amber-700/80'
-                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700'
+              : resultToast.isChat
+                ? 'bg-[#162d4b] dark:bg-slate-900 border-amber-400/70 dark:border-amber-500/70'
+                : resultToast.isRepeat
+                  ? 'bg-white dark:bg-slate-900 border-amber-300 dark:border-amber-700/80'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700'
           }`}
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-1.5 min-w-0">
               {resultToast.isError ? (
                 <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+              ) : resultToast.isChat ? (
+                <MessageCircle className="w-4 h-4 text-amber-400 shrink-0" />
               ) : resultToast.isRepeat ? (
                 <RotateCcw className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
               ) : resultToast.conflicts.length > 0 && resultToast.conflictStatus === 'pending' ? (
@@ -1301,10 +1366,13 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                 className={`text-xs font-extrabold truncate ${
                   resultToast.isError
                     ? 'text-rose-700 dark:text-rose-300'
-                    : resultToast.isRepeat ||
-                        (resultToast.conflicts.length > 0 && resultToast.conflictStatus === 'pending')
-                      ? 'text-amber-700 dark:text-amber-300'
-                      : 'text-emerald-700 dark:text-emerald-300'
+                    : resultToast.isChat
+                      ? 'text-amber-300'
+                      : resultToast.isRepeat ||
+                          (resultToast.conflicts.length > 0 &&
+                            resultToast.conflictStatus === 'pending')
+                        ? 'text-amber-700 dark:text-amber-300'
+                        : 'text-emerald-700 dark:text-emerald-300'
                 }`}
               >
                 {resultToast.title}
@@ -1314,7 +1382,11 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
               type="button"
               onClick={() => setResultToast(null)}
               aria-label="Uždaryti"
-              className="min-h-[30px] min-w-[30px] -mt-1 -mr-1 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-800 dark:text-slate-300 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
+              className={`min-h-[30px] min-w-[30px] -mt-1 -mr-1 rounded-lg flex items-center justify-center cursor-pointer shrink-0 ${
+                resultToast.isChat
+                  ? 'text-white/70 hover:text-white hover:bg-white/10'
+                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-300 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10'
+              }`}
             >
               <X className="w-4 h-4" />
             </button>
@@ -1324,9 +1396,11 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             className={`${
               resultToast.isLockout
                 ? 'text-[13px] font-extrabold text-rose-900 dark:text-rose-100'
-                : resultToast.isRepeat
-                  ? 'text-sm font-bold text-slate-800 dark:text-slate-100'
-                  : 'text-xs font-semibold text-slate-800 dark:text-slate-100'
+                : resultToast.isChat
+                  ? 'text-[13px] font-semibold text-white'
+                  : resultToast.isRepeat
+                    ? 'text-sm font-bold text-slate-800 dark:text-slate-100'
+                    : 'text-xs font-semibold text-slate-800 dark:text-slate-100'
             } leading-snug`}
           >
             {resultToast.reply}

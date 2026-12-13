@@ -479,12 +479,16 @@ RULES:
 10. TIMES/LODGE: 24h HH:MM. Lodge as "£50".
 11. MEMORY: "Atsimink/remember" -> memorySave; "pamiršk/forget" -> memoryForget.
 12. ACTIONS: "check" (patikrink/missing), "share" (siųsk PDF), "preview" (peržiūrėti PDF), "signature" (parašas/signature please/open signature pad), else "none".
-13. UNDERSTOOD & REPLY: Set understood=true ONLY if you understood a clear timesheet/app command or question and emitted matching updates/action/memory. If the speech is unclear, noise, gibberish ("bla bla bla"), or unsupported, set understood=false, dayUpdates=[], action="none", and reply asking to repeat ("Repeat please, bab!"). Keep reply 1-2 short Brummie slang sentences.`;
+13. INTENT TYPE, HUMOUR & REPLY:
+   - intentType="timesheet": Any clear timesheet/app command (times, site, work, names, W/C date, copy, clear, memory, or check/share/preview/signature actions). Set understood=true and a short cheeky Brummie reply ("Sorted, bab!").
+   - intentType="chat": Greetings, small talk, or compliments/praise ("Hello Denzel", "Denzel, how are you?", "How is your today?", "Good luck", "Cheers mate", "Well done", "Legend", "Labas", "Ačiū", "Kaip sekasi?"). Set understood=true, dayUpdates=[], action="none". Answer with a fresh, witty, humorous 1-2 sentence Birmingham builder/shopfitter comeback (varying jokes about builders' tea, bacon cobs, spirit levels, hi-vis, rainy Brum, M6 traffic, etc. — never repeat the same joke!).
+   - intentType="unclear": Speech is gibberish ("bla bla bla"), background noise, or unrecognized/unsupported. Set understood=false, dayUpdates=[], action="none". Reply with a short, cheeky, humorous Brummie "Sorry, bab..." line asking them to repeat (e.g. joking about sawdust in your ears, noisy Makita drills, or the gaffer mumbling before his tea).`;
 
       const parseSchema = {
         type: Type.OBJECT,
         properties: {
           understood: { type: Type.BOOLEAN },
+          intentType: { type: Type.STRING },
           reply: { type: Type.STRING },
           action: { type: Type.STRING },
           memorySave: { type: Type.ARRAY, items: { type: Type.STRING } },
@@ -578,8 +582,18 @@ RULES:
 
       const fixedHeaders = normalizeHeaderUpdates(parsed.headerUpdates);
 
+      const rawIntent =
+        typeof parsed.intentType === 'string' ? parsed.intentType.trim().toLowerCase() : '';
+      const intentType =
+        rawIntent === 'chat' || rawIntent === 'unclear' || rawIntent === 'timesheet'
+          ? rawIntent
+          : parsed.understood === false
+            ? 'unclear'
+            : 'timesheet';
+
       res.json({
         understood: typeof parsed.understood === 'boolean' ? parsed.understood : true,
+        intentType,
         reply: typeof parsed.reply === 'string' ? parsed.reply : 'Sorted, bab!',
         action,
         memorySave: Array.isArray(parsed.memorySave)

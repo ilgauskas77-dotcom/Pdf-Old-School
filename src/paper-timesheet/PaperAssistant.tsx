@@ -28,11 +28,11 @@ import {
 } from './storage';
 import type { PaperDayRow, PaperSheetData } from './types';
 
-const ORB_POS_STORAGE_KEY = 'spv-paper-app-assistant-orb-v1';
+const ORB_POS_STORAGE_KEY = 'spv-paper-app-assistant-orb-v2';
 const DENZEL_MEMORY_STORAGE_KEY = 'spv-paper-app-denzel-memory-v1';
 const ORB_SIZE = 58;
 const TOP_SAFE = 58;
-const BOTTOM_SAFE = 72;
+const FALLBACK_BOTTOM_SAFE = 108;
 const EDGE_MARGIN = 10;
 
 type OrbPhase = 'idle' | 'recording' | 'grafting' | 'sorted';
@@ -42,10 +42,25 @@ interface OrbPosition {
   y: number;
 }
 
+function getBottomSafeClearance(): number {
+  if (typeof document !== 'undefined' && typeof window !== 'undefined') {
+    const nav = document.querySelector('nav[aria-label="Paper Timesheet controls"]');
+    if (nav) {
+      const rect = nav.getBoundingClientRect();
+      if (rect.height > 0 && rect.top < window.innerHeight) {
+        const occupiedFromBottom = window.innerHeight - rect.top;
+        return Math.max(82, Math.ceil(occupiedFromBottom) + 18);
+      }
+    }
+  }
+  return FALLBACK_BOTTOM_SAFE;
+}
+
 function clampOrbPosition(pos: OrbPosition): OrbPosition {
   if (typeof window === 'undefined') return pos;
+  const bottomSafe = getBottomSafeClearance();
   const maxX = Math.max(EDGE_MARGIN, window.innerWidth - ORB_SIZE - EDGE_MARGIN);
-  const maxY = Math.max(TOP_SAFE, window.innerHeight - BOTTOM_SAFE - ORB_SIZE);
+  const maxY = Math.max(TOP_SAFE, window.innerHeight - bottomSafe - ORB_SIZE);
   return {
     x: Math.min(maxX, Math.max(EDGE_MARGIN, Math.round(pos.x))),
     y: Math.min(maxY, Math.max(TOP_SAFE, Math.round(pos.y))),
@@ -54,9 +69,10 @@ function clampOrbPosition(pos: OrbPosition): OrbPosition {
 
 function loadInitialOrbPosition(): OrbPosition {
   if (typeof window === 'undefined') return { x: 280, y: 420 };
+  const bottomSafe = getBottomSafeClearance();
   const fallback: OrbPosition = {
     x: window.innerWidth - ORB_SIZE - 12,
-    y: window.innerHeight - BOTTOM_SAFE - ORB_SIZE - 10,
+    y: window.innerHeight - bottomSafe - ORB_SIZE - 6,
   };
   try {
     const raw = localStorage.getItem(ORB_POS_STORAGE_KEY);
@@ -587,12 +603,19 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   };
 
   useEffect(() => {
-    const onResize = () => {
+    const syncPosition = () => {
       setPos((prev) => clampOrbPosition(prev));
     };
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
+    syncPosition();
+    const rafId = window.requestAnimationFrame(syncPosition);
+    window.addEventListener('resize', syncPosition);
+    window.visualViewport?.addEventListener('resize', syncPosition);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', syncPosition);
+      window.visualViewport?.removeEventListener('resize', syncPosition);
+    };
+  }, [visible]);
 
   useEffect(() => {
     if (!visible && phaseRef.current === 'recording') {
@@ -722,25 +745,36 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           : 'none';
 
       const replyText = data.reply || 'Sorted, bab!';
-      setOrbPhase('sorted');
+      clearTimers();
       hapticTap(16);
-      sortedResetTimerRef.current = window.setTimeout(() => {
-        setOrbPhase((cur) => (cur === 'sorted' ? 'idle' : cur));
-      }, 4500);
 
-      showToast(
-        {
+      if (conflicts.length > 0) {
+        setOrbPhase('idle');
+        showToast({
           id: Date.now(),
-          title: conflicts.length > 0 ? 'Denzel klausia' : 'Denzel sorted',
+          title: 'Denzel klausia',
           reply: replyText,
           changes,
           conflicts,
-          conflictStatus: conflicts.length > 0 ? 'pending' : 'kept',
+          conflictStatus: 'pending',
           action,
           canUndo: changed,
-        },
-        7500
-      );
+        });
+      } else {
+        setResultToast(null);
+        setOrbPhase('sorted');
+        sortedResetTimerRef.current = window.setTimeout(() => {
+          setOrbPhase((cur) => (cur === 'sorted' ? 'idle' : cur));
+        }, 2000);
+
+        if (action === 'preview') {
+          onPreviewPdf();
+        } else if (action === 'share') {
+          onSharePdf();
+        } else if (action === 'check') {
+          onOpenCheck();
+        }
+      }
     } catch (err) {
       if (controller.signal.aborted) {
         if (abortReasonRef.current === 'user') {
@@ -950,35 +984,21 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const handleResolveConflict = (overwrite: boolean) => {
     if (!resultToast || resultToast.conflictStatus !== 'pending') return;
     if (overwrite) {
-      const { nextSheet, changes, changed } = applyConflictPatchesToSheet(
+      const { nextSheet, changed } = applyConflictPatchesToSheet(
         sheetRef.current,
         resultToast.conflicts
       );
       if (changed) {
         onUpdateSheet(nextSheet);
       }
-      setResultToast((prev) =>
-        prev
-          ? {
-              ...prev,
-              title: 'Denzel sorted',
-              conflictStatus: 'overwritten',
-              changes: [...prev.changes, ...changes],
-              canUndo: prev.canUndo || changed,
-            }
-          : null
-      );
-    } else {
-      setResultToast((prev) =>
-        prev
-          ? {
-              ...prev,
-              title: 'Denzel sorted',
-              conflictStatus: 'kept',
-            }
-          : null
-      );
     }
+    clearTimers();
+    setResultToast(null);
+    setOrbPhase('sorted');
+    hapticTap(14);
+    sortedResetTimerRef.current = window.setTimeout(() => {
+      setOrbPhase((cur) => (cur === 'sorted' ? 'idle' : cur));
+    }, 2000);
   };
 
   const formatTimer = (secs: number) =>
@@ -1039,9 +1059,9 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         </div>
       )}
 
-      {/* Minimalist Floating Result / Conflict / Action Card ("Denzel sorted") */}
+      {/* Floating Conflict / Error Card (only for conflicts, errors or offline retry) */}
       {resultToast && orbPhase !== 'recording' && orbPhase !== 'grafting' && (
-        <div className="fixed inset-x-3 sm:left-auto sm:right-4 sm:w-[360px] bottom-[calc(72px+env(safe-area-inset-bottom,0px))] z-40 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-3 space-y-2">
+        <div className="fixed inset-x-3 sm:left-auto sm:right-4 sm:w-[360px] bottom-[calc(96px+env(safe-area-inset-bottom,0px))] z-40 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-3 space-y-2">
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-1.5 min-w-0">
               {resultToast.isError ? (

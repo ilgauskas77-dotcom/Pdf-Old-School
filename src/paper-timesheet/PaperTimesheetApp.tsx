@@ -1665,6 +1665,7 @@ export const PaperTimesheetApp: React.FC = () => {
         ) : (
           <div
             ref={sheetWrapperRef}
+            data-paper-sheet="true"
             className={`relative mx-auto bg-[#fdfcf8] shadow-xl border border-slate-300 rounded-[2px] overflow-hidden shrink-0 select-none paper-no-select ${
               dragFill || clearHoldArming ? 'paper-dragging' : ''
             }`}

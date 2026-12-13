@@ -28,12 +28,12 @@ import {
 } from './storage';
 import type { PaperDayRow, PaperSheetData } from './types';
 
-const ORB_POS_STORAGE_KEY = 'spv-paper-app-assistant-orb-v2';
+const ORB_POS_STORAGE_KEY = 'spv-paper-app-assistant-orb-v3';
 const DENZEL_MEMORY_STORAGE_KEY = 'spv-paper-app-denzel-memory-v1';
 const ORB_SIZE = 58;
 const TOP_SAFE = 58;
-const FALLBACK_BOTTOM_SAFE = 108;
-const EDGE_MARGIN = 10;
+const FALLBACK_BOTTOM_SAFE = 122;
+const EDGE_MARGIN = 18;
 
 type OrbPhase = 'idle' | 'recording' | 'grafting' | 'sorted';
 
@@ -49,7 +49,7 @@ function getBottomSafeClearance(): number {
       const rect = nav.getBoundingClientRect();
       if (rect.height > 0 && rect.top < window.innerHeight) {
         const occupiedFromBottom = window.innerHeight - rect.top;
-        return Math.max(82, Math.ceil(occupiedFromBottom) + 18);
+        return Math.max(88, Math.ceil(occupiedFromBottom) + 28);
       }
     }
   }
@@ -67,23 +67,53 @@ function clampOrbPosition(pos: OrbPosition): OrbPosition {
   };
 }
 
-function loadInitialOrbPosition(): OrbPosition {
+function computeDefaultOrbPosition(): OrbPosition {
   if (typeof window === 'undefined') return { x: 280, y: 420 };
   const bottomSafe = getBottomSafeClearance();
-  const fallback: OrbPosition = {
-    x: window.innerWidth - ORB_SIZE - 12,
-    y: window.innerHeight - bottomSafe - ORB_SIZE - 6,
-  };
+
+  if (typeof document !== 'undefined') {
+    const sheetEl = document.querySelector('[data-paper-sheet="true"]');
+    if (sheetEl) {
+      const rect = sheetEl.getBoundingClientRect();
+      if (rect.width > 120 && rect.height > 120) {
+        const targetX = Math.min(
+          window.innerWidth - ORB_SIZE - 24,
+          rect.right - ORB_SIZE - 18
+        );
+        const targetY =
+          rect.bottom - ORB_SIZE - Math.max(14, Math.round(rect.height * 0.045));
+        return clampOrbPosition({ x: targetX, y: targetY });
+      }
+    }
+  }
+
+  return clampOrbPosition({
+    x: window.innerWidth - ORB_SIZE - 24,
+    y: window.innerHeight - bottomSafe - ORB_SIZE - 22,
+  });
+}
+
+function hasSavedOrbPosition(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return Boolean(localStorage.getItem(ORB_POS_STORAGE_KEY));
+  } catch {
+    return false;
+  }
+}
+
+function loadInitialOrbPosition(): OrbPosition {
+  if (typeof window === 'undefined') return { x: 280, y: 420 };
   try {
     const raw = localStorage.getItem(ORB_POS_STORAGE_KEY);
-    if (!raw) return clampOrbPosition(fallback);
+    if (!raw) return computeDefaultOrbPosition();
     const parsed = JSON.parse(raw) as Partial<OrbPosition>;
     if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
       return clampOrbPosition({ x: parsed.x, y: parsed.y });
     }
-    return clampOrbPosition(fallback);
+    return computeDefaultOrbPosition();
   } catch {
-    return clampOrbPosition(fallback);
+    return computeDefaultOrbPosition();
   }
 }
 
@@ -493,11 +523,11 @@ function applyConflictPatchesToSheet(
 }
 
 const WAVE_BAR_CLASSES = [
-  'animate-[pulse_0.65s_ease-in-out_infinite] h-[11px]',
-  'animate-[pulse_0.55s_ease-in-out_0.1s_infinite] h-[19px]',
-  'animate-[pulse_0.60s_ease-in-out_0.2s_infinite] h-[23px]',
-  'animate-[pulse_0.55s_ease-in-out_0.3s_infinite] h-[17px]',
-  'animate-[pulse_0.65s_ease-in-out_0.15s_infinite] h-[11px]',
+  'animate-[pulse_0.65s_ease-in-out_infinite] h-[9px]',
+  'animate-[pulse_0.55s_ease-in-out_0.1s_infinite] h-[15px]',
+  'animate-[pulse_0.60s_ease-in-out_0.2s_infinite] h-[18px]',
+  'animate-[pulse_0.55s_ease-in-out_0.3s_infinite] h-[14px]',
+  'animate-[pulse_0.65s_ease-in-out_0.15s_infinite] h-[9px]',
 ] as const;
 
 export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
@@ -602,18 +632,37 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     hapticTap(10);
   };
 
+  const hasCustomPosRef = useRef(hasSavedOrbPosition());
+
   useEffect(() => {
-    const syncPosition = () => {
-      setPos((prev) => clampOrbPosition(prev));
+    const alignDefault = () => {
+      if (!hasCustomPosRef.current) {
+        setPos(computeDefaultOrbPosition());
+      } else {
+        setPos((prev) => {
+          const clamped = clampOrbPosition(prev);
+          return clamped.x === prev.x && clamped.y === prev.y ? prev : clamped;
+        });
+      }
     };
-    syncPosition();
-    const rafId = window.requestAnimationFrame(syncPosition);
-    window.addEventListener('resize', syncPosition);
-    window.visualViewport?.addEventListener('resize', syncPosition);
+
+    const rafId = window.requestAnimationFrame(alignDefault);
+    const lateTimer = window.setTimeout(alignDefault, 180);
+    const onResize = () => {
+      if (!hasCustomPosRef.current) {
+        setPos(computeDefaultOrbPosition());
+      } else {
+        setPos((prev) => {
+          const clamped = clampOrbPosition(prev);
+          return clamped.x === prev.x && clamped.y === prev.y ? prev : clamped;
+        });
+      }
+    };
+    window.addEventListener('resize', onResize);
     return () => {
       window.cancelAnimationFrame(rafId);
-      window.removeEventListener('resize', syncPosition);
-      window.visualViewport?.removeEventListener('resize', syncPosition);
+      window.clearTimeout(lateTimer);
+      window.removeEventListener('resize', onResize);
     };
   }, [visible]);
 
@@ -1038,12 +1087,12 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       {orbPhase === 'grafting' && (
         <div
           style={{
-            top: `${Math.max(TOP_SAFE, pos.y + 7)}px`,
+            top: `${Math.max(TOP_SAFE, pos.y + 9)}px`,
             ...(openOnLeft
               ? { right: `${Math.max(10, vw - pos.x + 8)}px` }
               : { left: `${Math.max(10, pos.x + ORB_SIZE + 8)}px` }),
           }}
-          className="fixed z-40 p-1 pl-3 rounded-full bg-[#162d4b] dark:bg-slate-900 text-white border border-white/20 dark:border-slate-700 shadow-2xl inline-flex items-center gap-2 whitespace-nowrap"
+          className="fixed z-40 h-[40px] px-1 pl-3 rounded-full bg-[#162d4b] dark:bg-slate-900 text-white border border-white/20 dark:border-slate-700 shadow-2xl inline-flex items-center gap-2 whitespace-nowrap"
         >
           <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
           <span className="text-xs font-extrabold">Denzel grafting</span>
@@ -1051,7 +1100,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             type="button"
             onClick={stopThinkingRequest}
             aria-label="Sustabdyti Denzel"
-            className="min-h-[34px] px-2.5 rounded-full bg-rose-600 hover:bg-rose-500 active:scale-95 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer transition-transform"
+            className="h-[32px] px-2.5 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
           >
             <Square className="w-3 h-3 fill-current" />
             <span>Stop</span>
@@ -1270,6 +1319,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           if (!d) return;
           if (d.moved) {
             suppressNextClickRef.current = true;
+            hasCustomPosRef.current = true;
             try {
               localStorage.setItem(ORB_POS_STORAGE_KEY, JSON.stringify(posRef.current));
             } catch {
@@ -1296,52 +1346,43 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           width: `${ORB_SIZE}px`,
           height: `${ORB_SIZE}px`,
         }}
-        className={`fixed top-0 left-0 z-40 rounded-full border-2 shadow-xl flex flex-col items-center justify-center touch-none select-none cursor-grab active:cursor-grabbing ${
+        className={`fixed top-0 left-0 z-40 rounded-full border-2 flex flex-col items-center justify-center touch-none select-none cursor-grab active:cursor-grabbing ${
           orbPhase === 'recording'
-            ? 'bg-rose-600 text-white border-rose-200 ring-4 ring-rose-500/45 scale-105'
+            ? 'bg-rose-600 text-white border-rose-200 ring-4 ring-rose-500/40'
             : orbPhase === 'sorted'
               ? 'bg-emerald-600 text-white border-white/95 ring-4 ring-emerald-400/35'
               : orbPhase === 'grafting'
                 ? 'bg-[#162d4b] text-white border-rose-300/90 ring-4 ring-rose-500/35'
                 : 'bg-[#162d4b] hover:bg-[#1e3d66] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 border-white/90 dark:border-slate-900'
-        } ${dragging ? 'scale-105 shadow-2xl' : 'transition-all duration-150'}`}
+        } ${dragging ? 'shadow-2xl' : 'shadow-xl transition-colors duration-150'}`}
       >
-        {orbPhase === 'recording' ? (
-          <>
-            <div
-              aria-hidden="true"
-              className="flex items-center justify-center gap-[3px] h-[22px] pointer-events-none"
-            >
+        <div
+          aria-hidden="true"
+          className="h-[22px] w-full flex items-center justify-center pointer-events-none shrink-0"
+        >
+          {orbPhase === 'recording' ? (
+            <div className="flex items-center justify-center gap-[3px] h-[18px]">
               {WAVE_BAR_CLASSES.map((cls, idx) => (
                 <span key={`wb-${idx}`} className={`w-[3px] rounded-full bg-white ${cls}`} />
               ))}
             </div>
-            <span className="text-[9px] font-extrabold tabular-nums leading-none mt-0.5 pointer-events-none">
-              {formatTimer(recordSeconds)}
-            </span>
-          </>
-        ) : orbPhase === 'grafting' ? (
-          <>
-            <Square className="w-[17px] h-[17px] fill-rose-400 text-rose-400 pointer-events-none" />
-            <span className="text-[9px] font-extrabold leading-none tracking-tight mt-1 pointer-events-none">
-              Stop
-            </span>
-          </>
-        ) : orbPhase === 'sorted' ? (
-          <>
-            <Check className="w-[22px] h-[22px] stroke-[2.75] pointer-events-none" />
-            <span className="text-[9px] font-extrabold leading-none tracking-tight mt-0.5 pointer-events-none">
-              Sorted
-            </span>
-          </>
-        ) : (
-          <>
-            <Mic className="w-[18px] h-[18px] pointer-events-none" />
-            <span className="text-[9px] font-extrabold leading-none tracking-tight mt-0.5 pointer-events-none">
-              Denzel
-            </span>
-          </>
-        )}
+          ) : orbPhase === 'grafting' ? (
+            <Square className="w-[16px] h-[16px] fill-rose-400 text-rose-400" />
+          ) : orbPhase === 'sorted' ? (
+            <Check className="w-[21px] h-[21px] stroke-[2.75]" />
+          ) : (
+            <Mic className="w-[18px] h-[18px]" />
+          )}
+        </div>
+        <span className="h-[12px] w-full flex items-center justify-center text-[9px] font-extrabold tabular-nums leading-none tracking-tight mt-0.5 pointer-events-none shrink-0">
+          {orbPhase === 'recording'
+            ? formatTimer(recordSeconds)
+            : orbPhase === 'grafting'
+              ? 'Stop'
+              : orbPhase === 'sorted'
+                ? 'Sorted'
+                : 'Denzel'}
+        </span>
       </button>
     </>
   );

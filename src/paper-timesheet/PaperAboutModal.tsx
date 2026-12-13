@@ -91,9 +91,9 @@ export const PaperAboutModal: React.FC<PaperAboutModalProps> = ({ open, onClose 
               <li>
                 <strong>Denzel (AI Voice):</strong> Drag the floating{' '}
                 <strong>Denzel</strong> button anywhere on screen.{' '}
-                <strong>Hold Denzel</strong> while speaking and <strong>release</strong> to stop
-                the mic and apply, or <strong>tap briefly</strong> to activate microphone
-                permission (shows <strong>Hold to Speak</strong>).
+                <strong>Tap</strong> once for hands-free (auto-sends after silence, or tap again to
+                send), or <strong>hold</strong> while speaking and <strong>release</strong> to send
+                immediately.
               </li>
             </ul>
           </section>

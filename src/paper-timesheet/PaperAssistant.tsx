@@ -634,7 +634,7 @@ function applyConflictPatchesToSheet(
   return { nextSheet: next, changes, changed: changes.length > 0, aiPatches };
 }
 
-const DEFAULT_AUDIO_LEVELS = [0.22, 0.35, 0.45, 0.35, 0.22];
+const DEFAULT_AUDIO_LEVELS = [0, 0, 0, 0, 0, 0];
 
 const REPEAT_BANTER_POOL = [
   'Sorry, bab — sounds like a concrete mixer chewing bolts! Say it again?',
@@ -736,8 +736,8 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const [resultToast, setResultToast] = useState<ResultToastState | null>(null);
   const [memory, setMemory] = useState<string[]>(() => loadDenzelMemoryList());
   const [audioLevels, setAudioLevels] = useState<number[]>(DEFAULT_AUDIO_LEVELS);
+  const [isSpeechSilent, setIsSpeechSilent] = useState(true);
   const [typePromptOpen, setTypePromptOpen] = useState(false);
-  const [holdHintVisible, setHoldHintVisible] = useState(false);
   const [typeDraft, setTypeDraft] = useState('');
   const [keyboardOffset, setKeyboardOffset] = useState(0);
   const [fixOpen, setFixOpen] = useState(false);
@@ -755,12 +755,15 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const recordTimerRef = useRef<number | null>(null);
   const sortedResetTimerRef = useRef<number | null>(null);
   const toastDismissTimerRef = useRef<number | null>(null);
-  const holdHintTimerRef = useRef<number | null>(null);
   const cooldownTimerRef = useRef<number | null>(null);
   const voiceHoldTimerRef = useRef<number | null>(null);
   const isHoldActiveRef = useRef(false);
+  const recordingModeRef = useRef<'handsfree' | 'hold'>('handsfree');
+  const hasSpokenRef = useRef(false);
+  const lastSpeechAtRef = useRef(0);
+  const recordingStartedAtRef = useRef(0);
+  const autoStopTriggeredRef = useRef(false);
   const startingRecordingRef = useRef(false);
-  const micPermissionGrantedRef = useRef(false);
   const consecutiveFailCountRef = useRef(0);
   const lastRepeatBanterIdxRef = useRef(-1);
   const lastLockoutBanterIdxRef = useRef(-1);
@@ -815,6 +818,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       audioCtxRef.current = null;
     }
     setAudioLevels(DEFAULT_AUDIO_LEVELS);
+    setIsSpeechSilent(true);
   };
 
   const releaseWakeLock = () => {
@@ -962,11 +966,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       cancelVoiceHoldTimer();
       isHoldActiveRef.current = false;
       setTypePromptOpen(false);
-      setHoldHintVisible(false);
-      if (holdHintTimerRef.current !== null) {
-        window.clearTimeout(holdHintTimerRef.current);
-        holdHintTimerRef.current = null;
-      }
       if (phaseRef.current === 'recording') {
         cancelActiveRecording();
       }
@@ -977,10 +976,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     return () => {
       cancelVoiceHoldTimer();
       isHoldActiveRef.current = false;
-      if (holdHintTimerRef.current !== null) {
-        window.clearTimeout(holdHintTimerRef.current);
-        holdHintTimerRef.current = null;
-      }
       stopMediaTracks();
       clearTimers();
       if (cooldownTimerRef.current !== null) {
@@ -1017,40 +1012,19 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   };
 
   useEffect(() => {
-    if (!resultToast && !typePromptOpen && !holdHintVisible) return;
+    if (!resultToast && !typePromptOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setResultToast(null);
         setTypePromptOpen(false);
-        setHoldHintVisible(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [resultToast, typePromptOpen, holdHintVisible]);
-
-  const clearHoldHint = () => {
-    if (holdHintTimerRef.current !== null) {
-      window.clearTimeout(holdHintTimerRef.current);
-      holdHintTimerRef.current = null;
-    }
-    setHoldHintVisible(false);
-  };
-
-  const showHoldToSpeakHint = () => {
-    if (holdHintTimerRef.current !== null) {
-      window.clearTimeout(holdHintTimerRef.current);
-    }
-    setHoldHintVisible(true);
-    holdHintTimerRef.current = window.setTimeout(() => {
-      holdHintTimerRef.current = null;
-      setHoldHintVisible(false);
-    }, 2400);
-  };
+  }, [resultToast, typePromptOpen]);
 
   const showToast = (nextToast: ResultToastState, autoDismissMs?: number) => {
     clearTimers();
-    clearHoldHint();
     setFixOpen(false);
     setFixSavedMsg('');
     setFixWrong(nextToast.defaultWrongHint || nextToast.transcript || '');
@@ -1073,7 +1047,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const openQuietTypePrompt = () => {
     clearTimers();
     setResultToast(null);
-    clearHoldHint();
     setTypePromptOpen(true);
   };
 
@@ -1422,7 +1395,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       const ctx = new AudioCtx();
       const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
-      analyser.fftSize = 64;
+      analyser.fftSize = 128;
       analyser.smoothingTimeConstant = 0.65;
       source.connect(analyser);
       audioCtxRef.current = ctx;
@@ -1431,20 +1404,61 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       const tick = () => {
         if (!audioCtxRef.current || phaseRef.current !== 'recording') return;
         analyser.getByteFrequencyData(dataArray);
-        const bands = [2, 5, 9, 13, 18].map((bin) => {
-          const val = dataArray[bin] ?? 0;
-          return Math.min(1, Math.max(0.18, val / 185));
-        });
-        setAudioLevels(bands);
+
+        let sum = 0;
+        let peak = 0;
+        const binCount = Math.min(28, dataArray.length);
+        for (let i = 2; i < binCount; i++) {
+          const val = dataArray[i] ?? 0;
+          sum += val;
+          if (val > peak) peak = val;
+        }
+        const avg = binCount > 2 ? sum / (binCount - 2) : 0;
+        const now = Date.now();
+        const isSpeakingNow = peak > 36 || avg > 18;
+
+        if (isSpeakingNow) {
+          hasSpokenRef.current = true;
+          lastSpeechAtRef.current = now;
+        }
+
+        const withinHangover = now - lastSpeechAtRef.current < 280;
+        const showDots = !isSpeakingNow && (!hasSpokenRef.current || !withinHangover);
+
+        if (showDots) {
+          setIsSpeechSilent(true);
+          setAudioLevels(DEFAULT_AUDIO_LEVELS);
+        } else {
+          setIsSpeechSilent(false);
+          const bands = [2, 4, 7, 11, 16, 22].map((bin) => {
+            const val = dataArray[bin] ?? 0;
+            return Math.min(1, Math.max(0.16, val / 175));
+          });
+          setAudioLevels(bands);
+        }
+
+        if (recordingModeRef.current === 'handsfree' && !autoStopTriggeredRef.current) {
+          if (hasSpokenRef.current && now - lastSpeechAtRef.current >= 1900) {
+            autoStopTriggeredRef.current = true;
+            void handleStopRecordingAndRun();
+            return;
+          }
+          if (!hasSpokenRef.current && now - recordingStartedAtRef.current >= 5500) {
+            autoStopTriggeredRef.current = true;
+            void handleStopRecordingAndRun();
+            return;
+          }
+        }
+
         audioRafRef.current = window.requestAnimationFrame(tick);
       };
       audioRafRef.current = window.requestAnimationFrame(tick);
     } catch {
-      // Fallback to default wave bars if AudioContext is unavailable
+      // Fallback to default wave dots if AudioContext is unavailable
     }
   };
 
-  const startRecording = async () => {
+  const startRecording = async (mode: 'handsfree' | 'hold' = 'handsfree') => {
     if (
       phaseRef.current === 'recording' ||
       phaseRef.current === 'grafting' ||
@@ -1452,8 +1466,11 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     ) {
       return;
     }
+    recordingModeRef.current = mode;
+    hasSpokenRef.current = false;
+    autoStopTriggeredRef.current = false;
     setTypePromptOpen(false);
-    clearHoldHint();
+
     if (cooldownSecondsRef.current > 0) {
       isHoldActiveRef.current = false;
       hapticTap(25);
@@ -1496,9 +1513,8 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       startingRecordingRef.current = false;
-      micPermissionGrantedRef.current = true;
 
-      if (!isHoldActiveRef.current) {
+      if (mode === 'hold' && !isHoldActiveRef.current) {
         stream.getTracks().forEach((track) => track.stop());
         setOrbPhase('idle');
         return;
@@ -1508,7 +1524,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       hapticTap([24, 34, 24]);
       await new Promise((resolve) => window.setTimeout(resolve, 90));
 
-      if (!isHoldActiveRef.current) {
+      if (mode === 'hold' && !isHoldActiveRef.current) {
         stream.getTracks().forEach((track) => track.stop());
         setOrbPhase('idle');
         return;
@@ -1548,6 +1564,11 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           });
       }
 
+      const now = Date.now();
+      recordingStartedAtRef.current = now;
+      lastSpeechAtRef.current = now;
+      setIsSpeechSilent(true);
+      setAudioLevels(DEFAULT_AUDIO_LEVELS);
       recorder.start(250);
       setOrbPhase('recording');
       setRecordSeconds(0);
@@ -1565,13 +1586,12 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     } catch {
       startingRecordingRef.current = false;
       isHoldActiveRef.current = false;
-      micPermissionGrantedRef.current = false;
       stopMediaTracks();
       setOrbPhase('idle');
       showToast({
         id: Date.now(),
         title: 'Need mic permission',
-        reply: 'Tap Allow to turn on your microphone, or tap Denzel briefly to type instead.',
+        reply: 'Tap Allow to turn on your microphone, then tap or hold Denzel to speak.',
         changes: [],
         conflicts: [],
         conflictStatus: 'kept',
@@ -1665,124 +1685,10 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     hapticTap(14);
   };
 
-  const checkMicPermissionWithoutActivating = async (): Promise<
-    'granted' | 'denied' | 'unknown'
-  > => {
-    if (micPermissionGrantedRef.current) return 'granted';
-    if (typeof navigator === 'undefined') return 'unknown';
-
-    if (navigator.permissions?.query) {
-      try {
-        const perm = await navigator.permissions.query({
-          name: 'microphone' as PermissionName,
-        });
-        if (perm.state === 'granted') {
-          micPermissionGrantedRef.current = true;
-          return 'granted';
-        }
-        if (perm.state === 'denied') {
-          return 'denied';
-        }
-      } catch {
-        // Safari/iOS may not support permissions.query for microphone
-      }
-    }
-
-    if (navigator.mediaDevices?.enumerateDevices) {
-      try {
-        const devices = await navigator.mediaDevices.enumerateDevices();
-        const hasGrantedAudioLabel = devices.some(
-          (d) => d.kind === 'audioinput' && Boolean(d.label && d.label.trim())
-        );
-        if (hasGrantedAudioLabel) {
-          micPermissionGrantedRef.current = true;
-          return 'granted';
-        }
-      } catch {
-        // ignore enumerateDevices errors
-      }
-    }
-
-    return 'unknown';
-  };
-
-  const activateMicPermissionPrompt = async () => {
-    clearTimers();
-    setResultToast(null);
-    setTypePromptOpen(false);
-
-    if (micPermissionGrantedRef.current) {
-      showHoldToSpeakHint();
-      return;
-    }
-
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      showToast({
-        id: Date.now(),
-        title: 'Mic not supported',
-        reply: 'This browser does not support voice recording. Use Reply below to type instead.',
-        changes: [],
-        conflicts: [],
-        conflictStatus: 'kept',
-        action: 'none',
-        canUndo: false,
-        isError: true,
-        isChat: true,
-      });
-      return;
-    }
-
-    if (startingRecordingRef.current || phaseRef.current === 'recording') return;
-    startingRecordingRef.current = true;
-    try {
-      const passiveStatus = await checkMicPermissionWithoutActivating();
-      if (passiveStatus === 'granted') {
-        showHoldToSpeakHint();
-        return;
-      }
-      if (passiveStatus === 'denied') {
-        clearHoldHint();
-        showToast({
-          id: Date.now(),
-          title: 'Need mic permission',
-          reply: 'Tap Allow to turn on your microphone, then hold Denzel to speak.',
-          changes: [],
-          conflicts: [],
-          conflictStatus: 'kept',
-          action: 'none',
-          canUndo: false,
-          isError: true,
-        });
-        return;
-      }
-
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      stream.getTracks().forEach((track) => track.stop());
-      micPermissionGrantedRef.current = true;
-      showHoldToSpeakHint();
-    } catch {
-      micPermissionGrantedRef.current = false;
-      clearHoldHint();
-      showToast({
-        id: Date.now(),
-        title: 'Need mic permission',
-        reply: 'Tap Allow to turn on your microphone, then hold Denzel to speak.',
-        changes: [],
-        conflicts: [],
-        conflictStatus: 'kept',
-        action: 'none',
-        canUndo: false,
-        isError: true,
-      });
-    } finally {
-      startingRecordingRef.current = false;
-    }
-  };
-
   const handleOrbTap = () => {
     if (orbPhase === 'idle' || orbPhase === 'sorted') {
       hapticTap(10);
-      void activateMicPermissionPrompt();
+      void startRecording('handsfree');
       return;
     }
     if (orbPhase === 'recording') {
@@ -1833,33 +1739,20 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       ? { bottom: `${Math.max(128, vh - pos.y + 12)}px` }
       : { top: `${pos.y + ORB_SIZE + 12}px` };
 
+  const isRecording = orbPhase === 'recording';
+  const CAPSULE_W = 176;
+  const CAPSULE_H = 54;
+  const renderX = isRecording
+    ? openOnLeft
+      ? Math.max(10, Math.min(vw - CAPSULE_W - 10, pos.x + ORB_SIZE - CAPSULE_W))
+      : Math.max(10, Math.min(vw - CAPSULE_W - 10, pos.x))
+    : pos.x;
+  const renderY = isRecording
+    ? Math.max(TOP_SAFE, Math.min(vh - CAPSULE_H - 12, Math.round(pos.y + (ORB_SIZE - CAPSULE_H) / 2)))
+    : pos.y;
+
   return (
     <>
-      {/* Release hint / fallback Stop button while holding enlarged mic to dictate */}
-      {orbPhase === 'recording' && (
-        <div
-          style={{
-            top: `${Math.max(TOP_SAFE, pos.y + 9)}px`,
-            ...(openOnLeft
-              ? { right: `${Math.max(10, vw - pos.x + 22)}px` }
-              : { left: `${Math.max(10, pos.x + ORB_SIZE + 22)}px` }),
-          }}
-          className="fixed z-40"
-        >
-          <button
-            type="button"
-            onClick={() => {
-              isHoldActiveRef.current = false;
-              void handleStopRecordingAndRun();
-            }}
-            aria-label="Release to send voice command"
-            className="min-h-[40px] px-3 rounded-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-extrabold shadow-xl inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer active:scale-95 transition-transform"
-          >
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-            <span>{recordSeconds < 2 ? 'Speak now · Release' : 'Listening · Release'}</span>
-          </button>
-        </div>
-      )}
 
       {/* Thinking Pill + Cancel X Button */}
       {orbPhase === 'grafting' && (
@@ -2246,40 +2139,28 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         </form>
       )}
 
-      {/* Hold to Speak prompt pill shown after short tap */}
-      {holdHintVisible && orbPhase !== 'recording' && orbPhase !== 'grafting' && (
-        <div
-          style={{
-            top: `${Math.max(TOP_SAFE, pos.y + 11)}px`,
-            ...(openOnLeft
-              ? { right: `${Math.max(10, vw - pos.x + 10)}px` }
-              : { left: `${Math.max(10, pos.x + ORB_SIZE + 10)}px` }),
-          }}
-          className="fixed z-40 h-[36px] px-3 rounded-full bg-[#162d4b] dark:bg-slate-900 text-white border border-white/20 dark:border-slate-700 shadow-xl inline-flex items-center gap-1.5 whitespace-nowrap pointer-events-none"
-        >
-          <Mic className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-          <span className="text-xs font-extrabold">Hold to Speak</span>
-        </div>
-      )}
-
-      {/* Draggable Multifunctional Denzel Orb (Tap: Mic Permission + Hold to Speak · Hold & release: Enlarged Push-to-talk · Drag: Move) */}
+      {/* Draggable Hybrid Denzel Orb / Morphing Dark Recording Capsule (Tap: Hands-free + silence auto-stop · Hold: Push-to-talk · Drag: Move) */}
       <button
         type="button"
-        title="Tap to enable mic · Hold to speak (release to send) · Drag to move"
+        title="Tap for hands-free (auto-sends on silence) · Hold to talk (release to send) · Drag to move"
         aria-label={
-          orbPhase === 'recording'
-            ? 'Release to stop recording and analyze'
+          isRecording
+            ? 'Stop recording and send to Denzel'
             : orbPhase === 'grafting'
               ? 'Cancel Denzel'
               : orbPhase === 'sorted'
-                ? 'Denzel sorted — hold to speak'
-                : 'Hold to speak or tap to allow microphone'
+                ? 'Denzel sorted — tap or hold to speak'
+                : 'Tap or hold Denzel to speak'
         }
         onPointerDown={(e) => {
           if (e.pointerType === 'mouse' && e.button !== 0) return;
           suppressNextClickRef.current = false;
           cancelVoiceHoldTimer();
           isHoldActiveRef.current = false;
+          if (phaseRef.current === 'recording') {
+            dragRef.current = null;
+            return;
+          }
           dragRef.current = {
             pointerId: e.pointerId,
             startX: e.clientX,
@@ -2297,9 +2178,9 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                 dragRef.current.holdRecordingStarted = true;
                 isHoldActiveRef.current = true;
                 suppressNextClickRef.current = true;
-                void startRecording();
+                void startRecording('hold');
               }
-            }, 170);
+            }, 190);
           }
           try {
             e.currentTarget.setPointerCapture(e.pointerId);
@@ -2310,7 +2191,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         onPointerMove={(e) => {
           const d = dragRef.current;
           if (!d || d.pointerId !== e.pointerId) return;
-          if (d.holdRecordingStarted) return;
+          if (d.holdRecordingStarted || phaseRef.current === 'recording') return;
           const dx = e.clientX - d.startX;
           const dy = e.clientY - d.startY;
           if (!d.moved && Math.hypot(dx, dy) > 14) {
@@ -2373,67 +2254,82 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           e.preventDefault();
         }}
         style={{
-          transform: `translate3d(${pos.x}px, ${pos.y}px, 0) scale(${
-            orbPhase === 'recording' ? 1.52 : 1
-          })`,
-          width: `${ORB_SIZE}px`,
-          height: `${ORB_SIZE}px`,
+          transform: `translate3d(${renderX}px, ${renderY}px, 0)`,
+          width: `${isRecording ? CAPSULE_W : ORB_SIZE}px`,
+          height: `${isRecording ? CAPSULE_H : ORB_SIZE}px`,
         }}
-        className={`fixed top-0 left-0 origin-center rounded-full border-2 flex flex-col items-center justify-center touch-none select-none cursor-grab active:cursor-grabbing ${
-          orbPhase === 'recording'
-            ? 'z-50 bg-rose-600 text-white border-rose-100 ring-8 ring-rose-500/35'
+        className={`fixed top-0 left-0 rounded-full select-none touch-none ${
+          isRecording
+            ? 'z-50 bg-slate-900 dark:bg-slate-950 text-white border border-slate-700/90 ring-4 ring-rose-500/35 px-3 flex flex-row items-center justify-between gap-2.5 cursor-pointer'
             : cooldownSeconds > 0
-              ? 'z-40 bg-rose-700 text-white border-rose-200 ring-4 ring-rose-500/45'
+              ? 'z-40 border-2 bg-rose-700 text-white border-rose-200 ring-4 ring-rose-500/45 flex flex-col items-center justify-center cursor-grab active:cursor-grabbing'
               : orbPhase === 'sorted'
-                ? 'z-40 bg-emerald-600 text-white border-white/95 ring-4 ring-emerald-400/35'
+                ? 'z-40 border-2 bg-emerald-600 text-white border-white/95 ring-4 ring-emerald-400/35 flex flex-col items-center justify-center cursor-grab active:cursor-grabbing'
                 : orbPhase === 'grafting'
-                  ? 'z-40 bg-[#162d4b] text-white border-rose-300/90 ring-4 ring-rose-500/35'
-                  : 'z-40 bg-[#162d4b] hover:bg-[#1e3d66] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 border-white/90 dark:border-slate-900'
+                  ? 'z-40 border-2 bg-[#162d4b] text-white border-rose-300/90 ring-4 ring-rose-500/35 flex flex-col items-center justify-center cursor-pointer'
+                  : 'z-40 border-2 bg-[#162d4b] hover:bg-[#1e3d66] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 border-white/90 dark:border-slate-900 flex flex-col items-center justify-center cursor-grab active:cursor-grabbing'
         } ${
-          dragging && orbPhase !== 'recording'
+          dragging && !isRecording
             ? 'shadow-2xl'
-            : 'shadow-2xl transition-[transform,background-color,border-color,box-shadow] duration-150 ease-out'
+            : 'shadow-2xl transition-[transform,width,height,background-color,border-color,box-shadow] duration-200 ease-out'
         }`}
       >
-        {orbPhase === 'recording' && (
-          <span
-            aria-hidden="true"
-            className="absolute -inset-2 rounded-full bg-rose-500/30 animate-ping pointer-events-none"
-          />
-        )}
-        <div
-          aria-hidden="true"
-          className="relative h-[22px] w-full flex items-center justify-center pointer-events-none shrink-0"
-        >
-          {orbPhase === 'recording' ? (
-            <div className="flex items-center justify-center gap-[3px] h-[18px]">
+        {isRecording ? (
+          <>
+            <span
+              aria-hidden="true"
+              className="w-7 h-7 rounded-full bg-rose-500/20 border border-rose-500/45 flex items-center justify-center shrink-0 pointer-events-none"
+            >
+              <span className="w-3 h-3 rounded-[3px] bg-rose-500 shadow-xs" />
+            </span>
+
+            <div
+              aria-hidden="true"
+              className="flex-1 flex items-center justify-center gap-[4px] h-[24px] pointer-events-none"
+            >
               {audioLevels.map((lvl, idx) => (
                 <span
                   key={`wb-${idx}`}
-                  style={{ height: `${Math.round(5 + lvl * 13)}px` }}
-                  className="w-[3px] rounded-full bg-white transition-[height] duration-75"
+                  style={{
+                    height: isSpeechSilent ? '4px' : `${Math.round(6 + lvl * 16)}px`,
+                    width: isSpeechSilent ? '4px' : '3px',
+                  }}
+                  className={`rounded-full transition-all duration-100 ${
+                    isSpeechSilent ? 'bg-slate-400/80' : 'bg-white'
+                  }`}
                 />
               ))}
             </div>
-          ) : cooldownSeconds > 0 ? (
-            <AlertTriangle className="w-[18px] h-[18px]" />
-          ) : orbPhase === 'grafting' ? (
-            <X className="w-[20px] h-[20px] text-white stroke-[2.5]" />
-          ) : orbPhase === 'sorted' ? (
-            <Check className="w-[21px] h-[21px] stroke-[2.75]" />
-          ) : (
-            <Mic className="w-[18px] h-[18px]" />
-          )}
-        </div>
-        <span className="relative h-[12px] w-full flex items-center justify-center text-[9px] font-extrabold tabular-nums leading-none tracking-tight mt-0.5 pointer-events-none shrink-0">
-          {orbPhase === 'recording'
-            ? formatTimer(recordSeconds)
-            : cooldownSeconds > 0
-              ? `${cooldownSeconds}s`
-              : orbPhase === 'sorted'
-                ? 'Sorted'
-                : 'Denzel'}
-        </span>
+
+            <span className="text-xs font-extrabold tabular-nums text-slate-100 tracking-tight shrink-0 pointer-events-none">
+              {formatTimer(recordSeconds)}
+            </span>
+          </>
+        ) : (
+          <>
+            <div
+              aria-hidden="true"
+              className="relative h-[22px] w-full flex items-center justify-center pointer-events-none shrink-0"
+            >
+              {cooldownSeconds > 0 ? (
+                <AlertTriangle className="w-[18px] h-[18px]" />
+              ) : orbPhase === 'grafting' ? (
+                <X className="w-[20px] h-[20px] text-white stroke-[2.5]" />
+              ) : orbPhase === 'sorted' ? (
+                <Check className="w-[21px] h-[21px] stroke-[2.75]" />
+              ) : (
+                <Mic className="w-[18px] h-[18px]" />
+              )}
+            </div>
+            <span className="relative h-[12px] w-full flex items-center justify-center text-[9px] font-extrabold tabular-nums leading-none tracking-tight mt-0.5 pointer-events-none shrink-0">
+              {cooldownSeconds > 0
+                ? `${cooldownSeconds}s`
+                : orbPhase === 'sorted'
+                  ? 'Sorted'
+                  : 'Denzel'}
+            </span>
+          </>
+        )}
       </button>
     </>
   );

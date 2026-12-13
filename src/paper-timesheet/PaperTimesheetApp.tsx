@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Check, Info, Loader2, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Check, Info, Loader2, Trash2, WifiOff, X } from 'lucide-react';
 import { PaperAboutModal } from './PaperAboutModal';
 import { PaperDenzelAssistant } from './PaperAssistant';
 import { MondayWeekStepper } from './MondayWeekStepper';
@@ -8,13 +8,7 @@ import { PaperCheckModal } from './PaperCheckModal';
 import { PaperPdfPreviewModal } from './PaperPdfPreviewModal';
 import { PaperSignatureDialog } from './PaperSignatureDialog';
 import { PaperToolsSheet, type ToolTab } from './PaperToolsSheet';
-import {
-  createPaperSheetPdf,
-  downloadPaperPdf,
-  printPaperPdf,
-  renderBlankPaperTemplateImage,
-  sharePaperPdfOnDevice,
-} from './pdfExport';
+import { useOnlineStatus } from './usePWAInstall';
 import {
   PAPER_DAYS,
   applyPaperThemeMode,
@@ -23,24 +17,30 @@ import {
   calculatePaperDayHours,
   clonePaperSheet,
   computePaperAppTotals,
+  deletePaperWeekFromHistory,
   formatHoursDisplay,
   formatLodgeDisplay,
   formatLodgeOnBlur,
   formatTimeOnBlur,
   getPaperCompletionProgress,
   getPaperMissingItems,
+  loadCachedBlankBgImage,
   loadPaperAppSheet,
   loadPaperThemeMode,
+  loadPaperWeeksHistory,
   sanitizeHoursTyping,
   sanitizeLodgeTyping,
   sanitizeTimeTyping,
+  saveCachedBlankBgImage,
   savePaperAppSheet,
   savePaperThemeMode,
+  savePaperWeekSnapshot,
   timeToMinutes,
 } from './storage';
 import type {
   PaperDayRow,
   PaperMissingItem,
+  PaperSavedWeek,
   PaperSheetData,
   PaperThemeMode,
 } from './types';
@@ -373,16 +373,19 @@ const TapToFocusPaperInput: React.FC<TapToFocusPaperInputProps> = ({
 };
 
 export const PaperTimesheetApp: React.FC = () => {
+  const isOnline = useOnlineStatus();
   const [sheet, setSheet] = useState<PaperSheetData>(() => loadPaperAppSheet());
   const sheetRef = useRef<PaperSheetData>(sheet);
   sheetRef.current = sheet;
+  const [weeksHistory, setWeeksHistory] = useState<PaperSavedWeek[]>(() => loadPaperWeeksHistory());
 
   const undoStackRef = useRef<PaperSheetData[]>([]);
   const redoStackRef = useRef<PaperSheetData[]>([]);
   const typingUndoCapturedRef = useRef(false);
+  const saveDebounceRef = useRef<number | null>(null);
   const [historyTick, setHistoryTick] = useState(0);
 
-  const [bgImage, setBgImage] = useState<string | null>(null);
+  const [bgImage, setBgImage] = useState<string | null>(() => loadCachedBlankBgImage());
   const [bgError, setBgError] = useState('');
 
   const [zoomPercent, setZoomPercent] = useState<number>(100);
@@ -472,11 +475,14 @@ export const PaperTimesheetApp: React.FC = () => {
     return () => mq.removeEventListener('change', onChange);
   }, [themeMode]);
 
-  // Load blank SPV PDF background image once
+  // Load blank SPV template image lazily only if not cached yet (instant repeat startup)
   useEffect(() => {
+    if (bgImage) return;
     let cancelled = false;
-    renderBlankPaperTemplateImage()
+    import('./pdfExport')
+      .then(({ renderBlankPaperTemplateImage }) => renderBlankPaperTemplateImage())
       .then((url) => {
+        saveCachedBlankBgImage(url);
         if (!cancelled) setBgImage(url);
       })
       .catch(() => {
@@ -484,6 +490,21 @@ export const PaperTimesheetApp: React.FC = () => {
       });
     return () => {
       cancelled = true;
+    };
+  }, [bgImage]);
+
+  useEffect(() => {
+    const flushPendingSave = () => {
+      if (saveDebounceRef.current !== null) {
+        window.clearTimeout(saveDebounceRef.current);
+        saveDebounceRef.current = null;
+        savePaperAppSheet(sheetRef.current);
+      }
+    };
+    window.addEventListener('pagehide', flushPendingSave);
+    return () => {
+      flushPendingSave();
+      window.removeEventListener('pagehide', flushPendingSave);
     };
   }, []);
 
@@ -577,14 +598,32 @@ export const PaperTimesheetApp: React.FC = () => {
     setHistoryTick((t) => t + 1);
   }, []);
 
+  const flushDebouncedSave = useCallback((next: PaperSheetData) => {
+    if (saveDebounceRef.current !== null) {
+      window.clearTimeout(saveDebounceRef.current);
+      saveDebounceRef.current = null;
+    }
+    savePaperAppSheet(next);
+  }, []);
+
+  const scheduleDebouncedSave = useCallback((next: PaperSheetData) => {
+    if (saveDebounceRef.current !== null) {
+      window.clearTimeout(saveDebounceRef.current);
+    }
+    saveDebounceRef.current = window.setTimeout(() => {
+      saveDebounceRef.current = null;
+      savePaperAppSheet(next);
+    }, 180);
+  }, []);
+
   const commitSheetWithHistory = useCallback(
     (next: PaperSheetData) => {
       pushHistorySnapshot(sheetRef.current);
       typingUndoCapturedRef.current = false;
       setSheet(next);
-      savePaperAppSheet(next);
+      flushDebouncedSave(next);
     },
-    [pushHistorySnapshot]
+    [pushHistorySnapshot, flushDebouncedSave]
   );
 
   // Used during character-by-character typing (captures snapshot on first keystroke in focused field)
@@ -595,9 +634,9 @@ export const PaperTimesheetApp: React.FC = () => {
         typingUndoCapturedRef.current = true;
       }
       setSheet(next);
-      savePaperAppSheet(next);
+      scheduleDebouncedSave(next);
     },
-    [pushHistorySnapshot]
+    [pushHistorySnapshot, scheduleDebouncedSave]
   );
 
   const handleFieldFocus = () => {
@@ -611,6 +650,7 @@ export const PaperTimesheetApp: React.FC = () => {
 
   const handleFieldBlur = () => {
     typingUndoCapturedRef.current = false;
+    flushDebouncedSave(sheetRef.current);
   };
 
   const handleUndo = useCallback(() => {
@@ -621,9 +661,9 @@ export const PaperTimesheetApp: React.FC = () => {
     redoStackRef.current = [...redoStackRef.current.slice(-49), clonePaperSheet(sheetRef.current)];
     typingUndoCapturedRef.current = false;
     setSheet(prev);
-    savePaperAppSheet(prev);
+    flushDebouncedSave(prev);
     setHistoryTick((t) => t + 1);
-  }, []);
+  }, [flushDebouncedSave]);
 
   const handleRedo = useCallback(() => {
     const stack = redoStackRef.current;
@@ -633,9 +673,9 @@ export const PaperTimesheetApp: React.FC = () => {
     undoStackRef.current = [...undoStackRef.current.slice(-49), clonePaperSheet(sheetRef.current)];
     typingUndoCapturedRef.current = false;
     setSheet(next);
-    savePaperAppSheet(next);
+    flushDebouncedSave(next);
     setHistoryTick((t) => t + 1);
-  }, []);
+  }, [flushDebouncedSave]);
 
   const handleClearDaysOnly = () => {
     const next: PaperSheetData = {
@@ -1336,9 +1376,19 @@ export const PaperTimesheetApp: React.FC = () => {
         totalLodge: exportTotalLodge,
         days: normalizedDays,
       };
+      const {
+        createPaperSheetPdf,
+        downloadPaperPdf,
+        printPaperPdf,
+        sharePaperPdfOnDevice,
+      } = await import('./pdfExport');
       const { blob, filename } = await createPaperSheetPdf(exportSheet);
       setPreviewBlob(blob);
       setPreviewFilename(filename);
+
+      if (action === 'send' || action === 'save' || action === 'print') {
+        setWeeksHistory(savePaperWeekSnapshot(exportSheet));
+      }
 
       if (action === 'preview') {
         setActiveMenu(null);
@@ -1360,6 +1410,39 @@ export const PaperTimesheetApp: React.FC = () => {
       setPdfBusy(false);
     }
   };
+
+  const handleSaveCurrentWeekSnapshot = useCallback(() => {
+    setWeeksHistory(savePaperWeekSnapshot(sheetRef.current));
+  }, []);
+
+  const handleLoadSavedWeek = useCallback(
+    (saved: PaperSavedWeek) => {
+      savePaperWeekSnapshot(sheetRef.current);
+      commitSheetWithHistory(clonePaperSheet(saved.sheet));
+      setWeeksHistory(loadPaperWeeksHistory());
+    },
+    [commitSheetWithHistory]
+  );
+
+  const handleCopySavedWeekToCurrent = useCallback(
+    (saved: PaperSavedWeek) => {
+      const cur = sheetRef.current;
+      const next: PaperSheetData = {
+        ...cur,
+        employee: cur.employee.trim() || saved.sheet.employee,
+        foreman: cur.foreman.trim() || saved.sheet.foreman,
+        totalLodge: '',
+        totalHours: '',
+        days: saved.sheet.days.map((d) => ({ ...d })),
+      };
+      commitSheetWithHistory(next);
+    },
+    [commitSheetWithHistory]
+  );
+
+  const handleDeleteSavedWeek = useCallback((id: string) => {
+    setWeeksHistory(deletePaperWeekFromHistory(id));
+  }, []);
 
   const totals = useMemo(() => computePaperAppTotals(sheet), [sheet]);
   const missingItems = useMemo(() => getPaperMissingItems(sheet), [sheet]);
@@ -1529,6 +1612,15 @@ export const PaperTimesheetApp: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {!isOnline && (
+              <span
+                title="Offline mode — sheet edits & PDF export continue working locally"
+                className="min-h-[30px] px-2 rounded-lg bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-[11px] font-bold text-amber-900 dark:text-amber-200 inline-flex items-center gap-1 whitespace-nowrap"
+              >
+                <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                <span>Offline</span>
+              </span>
+            )}
             <button
               type="button"
               onClick={() => setAboutOpen(true)}
@@ -2249,6 +2341,11 @@ export const PaperTimesheetApp: React.FC = () => {
           setCheckOpen((v) => !v);
         }}
         onPdfAction={handlePdfAction}
+        weeksHistory={weeksHistory}
+        onLoadSavedWeek={handleLoadSavedWeek}
+        onCopySavedWeekToCurrent={handleCopySavedWeekToCurrent}
+        onSaveCurrentWeekSnapshot={handleSaveCurrentWeekSnapshot}
+        onDeleteSavedWeek={handleDeleteSavedWeek}
       />
 
       {/* Dedicated Paper Tools Modal (Pay, Theme, Works, Sites) */}
@@ -2443,6 +2540,7 @@ export const PaperTimesheetApp: React.FC = () => {
           !activeMenu
         }
         sheet={sheet}
+        lastSavedWeek={weeksHistory[0]?.sheet ?? null}
         undoCount={undoCount}
         sheetStatus={{
           isSorted,

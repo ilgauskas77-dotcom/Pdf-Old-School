@@ -1,5 +1,6 @@
-import React, { useEffect } from 'react';
-import { BookOpen, Smartphone, Wrench, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { BookOpen, Download, Smartphone, Wrench, X } from 'lucide-react';
+import { usePWAInstall } from './usePWAInstall';
 
 interface PaperAboutModalProps {
   open: boolean;
@@ -7,6 +8,9 @@ interface PaperAboutModalProps {
 }
 
 export const PaperAboutModal: React.FC<PaperAboutModalProps> = ({ open, onClose }) => {
+  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const [iosTipOpen, setIosTipOpen] = useState(false);
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -35,7 +39,7 @@ export const PaperAboutModal: React.FC<PaperAboutModalProps> = ({ open, onClose 
               How to use · GranSheet
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-              Latest guide, tap & hold controls & phone setup
+              Offline-ready app, voice assistant & past-week archive
             </p>
           </div>
           <button
@@ -81,8 +85,9 @@ export const PaperAboutModal: React.FC<PaperAboutModalProps> = ({ open, onClose 
               </li>
               <li>
                 <strong>Denzel (AI Voice):</strong> Drag the floating <strong>Denzel</strong> button
-                anywhere on screen. Tap <strong>Denzel</strong> to start speaking (allow microphone
-                when prompted), then tap again to finish and auto-fill your sheet.
+                anywhere on screen. Tap <strong>Denzel</strong> to record (or <strong>Atšaukti</strong>{' '}
+                to cancel), tap again to apply, or tap <strong>Stop</strong> while thinking. Offline
+                recordings can be retried with <strong>Pakartoti</strong>.
               </li>
             </ul>
           </section>
@@ -95,10 +100,10 @@ export const PaperAboutModal: React.FC<PaperAboutModalProps> = ({ open, onClose 
             </h3>
             <ul className="space-y-1.5">
               <li>
-                <strong>Week:</strong> Tap for Monday presets, names,{' '}
-                <strong>Standard week Mon–Fri</strong> (Mon–Thu 07:00–19:00 · 11h + £50, Fri
-                07:00–16:30 · 8.5h) or <strong>Long week Mon–Sun</strong> (all 7 days 07:00–19:00
-                · 11h + £50); <strong>hold</strong> to open saved <strong>Sites</strong>.
+                <strong>Week:</strong> Tap for Monday presets, names, <strong>Past weeks</strong>{' '}
+                archive, <strong>Standard week Mon–Fri</strong> or{' '}
+                <strong>Long week Mon–Sun</strong>; <strong>hold</strong> to open saved{' '}
+                <strong>Sites</strong>.
               </li>
               <li>
                 <strong>Undo / Clear:</strong> Tap to undo the last change; <strong>hold</strong> to
@@ -124,22 +129,45 @@ export const PaperAboutModal: React.FC<PaperAboutModalProps> = ({ open, onClose 
             </ul>
           </section>
 
-          {/* Add to Home Screen */}
-          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-1.5">
-            <h3 className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
-              <Smartphone className="w-3.5 h-3.5 text-[#162d4b] dark:text-amber-400 shrink-0" />
-              <span>Add to Phone Home Screen</span>
-            </h3>
-            <ul className="space-y-1">
-              <li>
-                <strong>iPhone (Safari):</strong> Tap the <strong>Share</strong> icon (square with
-                up arrow) at the bottom → <strong>Add to Home Screen</strong> → <strong>Add</strong>.
-              </li>
-              <li>
-                <strong>Android (Chrome):</strong> Tap the <strong>⋮ menu</strong> at the top right
-                → <strong>Add to Home screen</strong> or <strong>Install app</strong>.
-              </li>
-            </ul>
+          {/* Add to Home Screen & Offline Install */}
+          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <Smartphone className="w-3.5 h-3.5 text-[#162d4b] dark:text-amber-400 shrink-0" />
+                <span>Add to Phone Home Screen (Offline Ready)</span>
+              </h3>
+              {!isInstalled && isInstallable && (
+                <button
+                  type="button"
+                  onClick={() => void install()}
+                  className="min-h-[30px] px-2.5 rounded-lg bg-[#162d4b] hover:bg-[#1e3d66] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>Install App</span>
+                </button>
+              )}
+              {!isInstalled && !isInstallable && isIOS && (
+                <button
+                  type="button"
+                  onClick={() => setIosTipOpen((v) => !v)}
+                  className="min-h-[30px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
+                >
+                  Install on iOS
+                </button>
+              )}
+            </div>
+            {(iosTipOpen || !isInstalled) && (
+              <ul className="space-y-1">
+                <li>
+                  <strong>iPhone (Safari):</strong> Tap <strong>Share</strong> (square with up
+                  arrow) → <strong>Add to Home Screen</strong> → <strong>Add</strong>.
+                </li>
+                <li>
+                  <strong>Android (Chrome):</strong> Tap <strong>⋮ menu</strong> →{' '}
+                  <strong>Install app</strong> or <strong>Add to Home screen</strong>.
+                </li>
+              </ul>
+            )}
           </section>
         </div>
 

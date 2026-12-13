@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Download, Loader2, Printer, Share2, X } from 'lucide-react';
-import { renderPdfBlobToPages } from './pdfExport';
 import { getPaperMissingRegions } from './storage';
 import type { PaperMissingItem, RenderedPaperPdfPage } from './types';
 
@@ -42,7 +41,8 @@ export const PaperPdfPreviewModal: React.FC<PaperPdfPreviewModalProps> = ({
     let cancelled = false;
     setLoading(true);
     setError('');
-    renderPdfBlobToPages(pdfBlob)
+    import('./pdfExport')
+      .then(({ renderPdfBlobToPages }) => renderPdfBlobToPages(pdfBlob))
       .then((rendered) => {
         if (!cancelled) {
           setPages(rendered);

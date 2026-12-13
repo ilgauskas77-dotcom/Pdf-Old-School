@@ -7,6 +7,7 @@ import {
   Download,
   Eraser,
   Eye,
+  History,
   PenTool,
   Printer,
   Redo2,
@@ -26,7 +27,7 @@ import {
   getMatchedMondayOffset,
   getMondayIso,
 } from './storage';
-import type { PaperSheetData } from './types';
+import type { PaperSavedWeek, PaperSheetData } from './types';
 
 export type BottomMenuId = 'week' | 'clear' | 'pdf' | null;
 
@@ -56,6 +57,11 @@ interface PaperBottomBarProps {
   checkOpen?: boolean;
   onOpenCheck: () => void;
   onPdfAction: (action: 'send' | 'save' | 'print' | 'preview') => void;
+  weeksHistory: PaperSavedWeek[];
+  onLoadSavedWeek: (saved: PaperSavedWeek) => void;
+  onCopySavedWeekToCurrent: (saved: PaperSavedWeek) => void;
+  onSaveCurrentWeekSnapshot: () => void;
+  onDeleteSavedWeek: (id: string) => void;
 }
 
 export const PaperBottomBar: React.FC<PaperBottomBarProps> = ({
@@ -84,9 +90,15 @@ export const PaperBottomBar: React.FC<PaperBottomBarProps> = ({
   checkOpen = false,
   onOpenCheck,
   onPdfAction,
+  weeksHistory,
+  onLoadSavedWeek,
+  onCopySavedWeekToCurrent,
+  onSaveCurrentWeekSnapshot,
+  onDeleteSavedWeek,
 }) => {
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [pickMondayOpen, setPickMondayOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const holdTimerRef = useRef<number | null>(null);
   const holdFiredRef = useRef(false);
   const lastHoldAtRef = useRef(0);
@@ -167,6 +179,7 @@ export const PaperBottomBar: React.FC<PaperBottomBarProps> = ({
   const toggleMenu = (menu: Exclude<BottomMenuId, null>) => {
     setConfirmClearAll(false);
     setPickMondayOpen(false);
+    setHistoryOpen(false);
     onSetActiveMenu(activeMenu === menu ? null : menu);
   };
 
@@ -239,27 +252,120 @@ export const PaperBottomBar: React.FC<PaperBottomBarProps> = ({
           className="fixed left-2 right-2 sm:left-1/2 sm:-translate-x-1/2 sm:w-full sm:max-w-md z-50 bottom-[calc(4.35rem+env(safe-area-inset-bottom,0px))] h-[238px] max-h-[calc(100dvh-5.5rem-env(safe-area-inset-bottom,0px))] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden"
         >
 
-          {/* Card 1: Week & Quick Fill */}
+          {/* Card 1: Week, Quick Fill & Past Weeks History */}
           {activeMenu === 'week' && (
             <div className="flex-1 overflow-y-auto p-3.5 flex flex-col justify-between gap-2.5">
-              <div className="flex items-center justify-between shrink-0">
-                <div>
-                  <h3 className="text-sm font-extrabold text-slate-900 dark:text-slate-50">
-                    Week & Sheet Details
+              <div className="flex items-center justify-between gap-2 shrink-0">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-extrabold text-slate-900 dark:text-slate-50 truncate">
+                    {historyOpen ? 'Past Weeks Archive' : 'Week & Sheet Details'}
                   </h3>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    One-tap date, names & quick hours fill
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {historyOpen
+                      ? 'Open a past week or copy its work into this week'
+                      : 'One-tap date, names & quick hours fill'}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onSetActiveMenu(null)}
-                  aria-label="Close week card"
-                  className="min-h-[36px] min-w-[36px] rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPickMondayOpen(false);
+                      setHistoryOpen((v) => !v);
+                    }}
+                    className={`min-h-[32px] px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                      historyOpen
+                        ? 'border-[#162d4b] bg-[#162d4b] text-white dark:border-amber-500 dark:bg-amber-500 dark:text-slate-950'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    <History className="w-3.5 h-3.5 shrink-0" />
+                    <span>{historyOpen ? 'Back' : `History (${weeksHistory.length})`}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSetActiveMenu(null)}
+                    aria-label="Close week card"
+                    className="min-h-[34px] min-w-[34px] rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
+
+              {historyOpen ? (
+                <div className="flex-1 min-h-0 flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2 shrink-0">
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Last {weeksHistory.length}/8 saved weeks
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onSaveCurrentWeekSnapshot}
+                      className="min-h-[30px] px-2.5 rounded-lg bg-[#162d4b] hover:bg-[#1e3d66] text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      Save current week
+                    </button>
+                  </div>
+                  {weeksHistory.length === 0 ? (
+                    <div className="flex-1 flex items-center justify-center rounded-xl border border-dashed border-slate-200 dark:border-slate-700 px-3 text-center text-xs text-slate-500 dark:text-slate-400">
+                      No past weeks saved yet. Filled weeks auto-save when you share or switch weeks.
+                    </div>
+                  ) : (
+                    <div className="flex-1 overflow-y-auto space-y-1.5 pr-0.5">
+                      {weeksHistory.map((item) => (
+                        <div
+                          key={item.id}
+                          className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 px-2.5 py-2 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-extrabold text-slate-900 dark:text-slate-100 truncate">
+                              {item.weekCommencing}
+                            </div>
+                            <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 truncate">
+                              {item.totalHours} · {item.totalLodge}
+                              {item.employee ? ` · ${item.employee}` : ''}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onCopySavedWeekToCurrent(item);
+                                setHistoryOpen(false);
+                                onSetActiveMenu(null);
+                              }}
+                              className="min-h-[30px] px-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                            >
+                              Copy
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onLoadSavedWeek(item);
+                                setHistoryOpen(false);
+                                onSetActiveMenu(null);
+                              }}
+                              className="min-h-[30px] px-2 rounded-lg bg-[#162d4b] text-white text-[11px] font-bold cursor-pointer"
+                            >
+                              Open
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteSavedWeek(item.id)}
+                              aria-label={`Delete ${item.weekCommencing}`}
+                              className="min-h-[30px] min-w-[30px] rounded-lg flex items-center justify-center text-slate-400 hover:text-rose-600 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <>
 
               {pickMondayOpen ? (
                 <div className="flex items-center gap-1.5">
@@ -367,6 +473,8 @@ export const PaperBottomBar: React.FC<PaperBottomBarProps> = ({
                   Long week Mon–Sun
                 </button>
               </div>
+                </>
+              )}
             </div>
           )}
 

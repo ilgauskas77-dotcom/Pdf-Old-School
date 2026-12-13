@@ -464,13 +464,89 @@ export function loadPaperWeeksHistory(): PaperSavedWeek[] {
         savedAt: typeof item.savedAt === 'string' ? item.savedAt : new Date().toISOString(),
         weekCommencing: typeof item.weekCommencing === 'string' ? item.weekCommencing : '',
         employee: typeof item.employee === 'string' ? item.employee : '',
-        totalHours: typeof item.totalHours === 'string' ? item.totalHours : '0',
+        totalHours: typeof item.totalHours === 'string' ? item.totalHours : '0h',
         totalLodge: typeof item.totalLodge === 'string' ? item.totalLodge : '£0',
         sheet: normalisePaperAppSheet(item.sheet),
       }))
-      .slice(0, 30);
+      .slice(0, 8);
   } catch {
     return [];
+  }
+}
+
+export function savePaperWeekSnapshot(sheet: PaperSheetData): PaperSavedWeek[] {
+  const hasWork = sheet.days.some((d) =>
+    Boolean(
+      d.start.trim() ||
+        d.finish.trim() ||
+        d.hours.trim() ||
+        d.location.trim() ||
+        d.amWork.trim() ||
+        d.pmWork.trim()
+    )
+  );
+  const currentList = loadPaperWeeksHistory();
+  if (!hasWork) return currentList;
+
+  const totals = computePaperAppTotals(sheet);
+  const totalHours = formatHoursDisplay(sheet.totalHours.trim() || totals.autoHours || '0h');
+  const totalLodge = formatLodgeDisplay(sheet.totalLodge.trim() || totals.autoLodge || '£0');
+  const weekKey = sheet.weekCommencing.trim().toLowerCase();
+  const existingIdx = weekKey
+    ? currentList.findIndex((item) => item.weekCommencing.trim().toLowerCase() === weekKey)
+    : -1;
+
+  const entry: PaperSavedWeek = {
+    id:
+      existingIdx >= 0
+        ? currentList[existingIdx].id
+        : `wk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    savedAt: new Date().toISOString(),
+    weekCommencing: sheet.weekCommencing.trim() || 'Unspecified week',
+    employee: sheet.employee.trim(),
+    totalHours,
+    totalLodge,
+    sheet: clonePaperSheet(sheet),
+  };
+
+  const filtered = currentList.filter((item) => item.id !== entry.id);
+  const next = [entry, ...filtered].slice(0, 8);
+  try {
+    localStorage.setItem(PAPER_HISTORY_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage quota errors
+  }
+  return next;
+}
+
+export function deletePaperWeekFromHistory(id: string): PaperSavedWeek[] {
+  const next = loadPaperWeeksHistory().filter((item) => item.id !== id);
+  try {
+    localStorage.setItem(PAPER_HISTORY_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+  return next;
+}
+
+const PAPER_BLANK_BG_CACHE_KEY = 'spv-paper-app-blank-bg-v2';
+
+export function loadCachedBlankBgImage(): string | null {
+  try {
+    const val = localStorage.getItem(PAPER_BLANK_BG_CACHE_KEY);
+    return val && val.startsWith('data:image/') ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCachedBlankBgImage(dataUrl: string): void {
+  try {
+    if (dataUrl.startsWith('data:image/') && dataUrl.length < 2_500_000) {
+      localStorage.setItem(PAPER_BLANK_BG_CACHE_KEY, dataUrl);
+    }
+  } catch {
+    // ignore storage quota errors
   }
 }
 

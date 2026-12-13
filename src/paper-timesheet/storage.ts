@@ -1,4 +1,5 @@
 import type {
+  DenzelApprovedExample,
   DenzelChatTurn,
   DenzelCorrection,
   PaperDayRow,
@@ -1577,4 +1578,91 @@ export function buildLearnedPatternsFromHistory(
     knownEmployee,
   };
 }
+
+const DENZEL_APPROVED_STORAGE_KEY = 'spv-paper-app-denzel-approved-v1';
+
+export function loadDenzelApprovedExamples(): DenzelApprovedExample[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(DENZEL_APPROVED_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (x): x is DenzelApprovedExample =>
+          Boolean(
+            x &&
+              typeof x === 'object' &&
+              typeof (x as DenzelApprovedExample).inputText === 'string' &&
+              typeof (x as DenzelApprovedExample).appliedSummary === 'string'
+          )
+      )
+      .map((x) => ({
+        id: typeof x.id === 'string' && x.id ? x.id : `apr-${Date.now()}`,
+        inputText: x.inputText.trim().slice(0, 220),
+        appliedSummary: x.appliedSummary.trim().slice(0, 220),
+        patchKeys: Array.isArray(x.patchKeys)
+          ? x.patchKeys.filter((k): k is string => typeof k === 'string').slice(0, 30)
+          : [],
+        createdAt: typeof x.createdAt === 'string' ? x.createdAt : new Date().toISOString(),
+        hits: typeof x.hits === 'number' && x.hits > 0 ? x.hits : 1,
+      }))
+      .filter((x) => x.inputText && x.appliedSummary)
+      .slice(0, 40);
+  } catch {
+    return [];
+  }
+}
+
+export function saveDenzelApprovedExamples(items: DenzelApprovedExample[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(DENZEL_APPROVED_STORAGE_KEY, JSON.stringify(items.slice(0, 40)));
+    emitDenzelBrainUpdated();
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function recordDenzelApprovedExample(
+  inputText: string,
+  appliedSummary: string,
+  patchKeys: string[]
+): DenzelApprovedExample | null {
+  const inputClean = inputText.trim().slice(0, 220);
+  const summaryClean = appliedSummary.trim().slice(0, 220);
+  if (!inputClean || !summaryClean) return null;
+
+  const current = loadDenzelApprovedExamples();
+  const inputLower = inputClean.toLowerCase();
+  const existingIdx = current.findIndex((e) => e.inputText.toLowerCase() === inputLower);
+
+  const entry: DenzelApprovedExample = {
+    id:
+      existingIdx >= 0
+        ? current[existingIdx].id
+        : `apr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    inputText: inputClean,
+    appliedSummary: summaryClean,
+    patchKeys: patchKeys.slice(0, 30),
+    createdAt: new Date().toISOString(),
+    hits: existingIdx >= 0 ? (current[existingIdx].hits ?? 1) + 1 : 1,
+  };
+
+  const next = [entry, ...current.filter((e) => e.id !== entry.id)].slice(0, 40);
+  saveDenzelApprovedExamples(next);
+  return entry;
+}
+
+export function removeDenzelApprovedExampleById(id: string): DenzelApprovedExample[] {
+  if (!id) return loadDenzelApprovedExamples();
+  const current = loadDenzelApprovedExamples();
+  const next = current.filter((e) => e.id !== id);
+  if (next.length !== current.length) {
+    saveDenzelApprovedExamples(next);
+  }
+  return next;
+}
+
 

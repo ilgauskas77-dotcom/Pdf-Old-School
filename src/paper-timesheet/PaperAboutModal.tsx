@@ -127,11 +127,11 @@ export const PaperAboutModal: React.FC<PaperAboutModalProps> = ({ open, onClose 
                 view.
               </li>
               <li>
-                <strong>Tools:</strong> Tap for <strong>Pay</strong> (hours, lodge & 20% CIS net
-                estimate), <strong>Theme</strong> (Light / Auto / Dark & Blue / Black pen),{' '}
-                <strong>Works</strong> (9 collapsed shopfitting categories + custom saved tasks),{' '}
-                <strong>Sites</strong> &amp; <strong>Brain</strong> (manage Denzel&apos;s saved rules
-                and learned fixes); <strong>hold</strong> to open <strong>Works</strong> directly.
+                <strong>Tools:</strong> Tap for <strong>Pay</strong> (hours, lodge, 20% CIS net
+                estimate &amp; Blue / Black pen ink), <strong>Works</strong> (9 collapsed
+                shopfitting categories + custom saved tasks), <strong>Sites</strong> &amp;{' '}
+                <strong>Brain</strong> (manage Denzel&apos;s saved rules and learned fixes);{' '}
+                <strong>hold</strong> to open <strong>Works</strong> directly.
               </li>
             </ul>
           </section>

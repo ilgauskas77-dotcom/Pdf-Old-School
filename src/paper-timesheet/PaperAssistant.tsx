@@ -30,13 +30,16 @@ import {
   formatLongDate,
   formatTimeOnBlur,
   getMondayIso,
+  loadDenzelApprovedExamples,
   loadDenzelChatHistory,
   loadDenzelCorrections,
   loadDenzelMemoryList,
   loadPaperSitePresets,
   loadPaperWorkCategories,
   normalizeSiteLocation,
+  recordDenzelApprovedExample,
   recordDenzelCorrection,
+  removeDenzelApprovedExampleById,
   saveDenzelMemoryList,
 } from './storage';
 import type { PaperDayRow, PaperSavedWeek, PaperSheetData } from './types';
@@ -187,6 +190,12 @@ interface AssistantApiResponse {
   reply?: string;
   sanityWarning?: string;
   action?: AssistantActionType;
+  isCorrectionToLastTurn?: boolean;
+  correctionLearn?: {
+    wrongValue?: string;
+    rightValue?: string;
+    fieldLabel?: string;
+  };
   memorySave?: string[];
   memoryForget?: string[];
   headerUpdates?: {
@@ -253,7 +262,7 @@ export interface PaperDenzelAssistantProps {
   undoCount: number;
   sheetStatus: SheetStatusSnapshot;
   onUpdateSheet: (next: PaperSheetData) => void;
-  onAiPatchedFields?: (patches: AiAppliedPatch[]) => void;
+  onAiPatchedFields?: (patches: AiAppliedPatch[], approvedExampleId?: string) => void;
   onUndo: () => void;
   onOpenCheck: () => void;
   onSharePdf: () => void;
@@ -675,6 +684,8 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     audioMimeType?: string;
     text?: string;
   } | null>(null);
+  const lastApprovedExampleRef = useRef<{ id: string; expiresAt: number } | null>(null);
+  const lastInputTextRef = useRef<string>('');
 
   const sheetRef = useRef(sheet);
   sheetRef.current = sheet;
@@ -794,6 +805,14 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     window.addEventListener(DENZEL_BRAIN_UPDATED_EVENT, onBrainUpdate);
     return () => window.removeEventListener(DENZEL_BRAIN_UPDATED_EVENT, onBrainUpdate);
   }, []);
+
+  useEffect(() => {
+    if (orbPhase !== 'sorted') return;
+    const timer = window.setTimeout(() => {
+      setOrbPhase((cur) => (cur === 'sorted' ? 'idle' : cur));
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, [orbPhase]);
 
   useEffect(() => {
     if (!typePromptOpen) {
@@ -980,6 +999,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       const workPresets = workCategories.flatMap((c) => c.items).slice(0, 45);
       const sitePresets = loadPaperSitePresets().slice(0, 35);
       const corrections = loadDenzelCorrections();
+      const approvedExamples = loadDenzelApprovedExamples().slice(0, 20);
       const recentTurns = loadDenzelChatHistory().slice(-6);
       const learnedPatterns = buildLearnedPatternsFromHistory(
         weeksHistoryRef.current ?? [],
@@ -1010,6 +1030,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           workPresets,
           memory: memoryRef.current,
           corrections,
+          approvedExamples,
           recentTurns,
           learnedPatterns,
         }),
@@ -1037,12 +1058,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         sheetRef.current,
         data
       );
-      if (changed) {
-        onUpdateSheet(nextSheet);
-        if (aiPatches.length > 0) {
-          onAiPatchedFields?.(aiPatches);
-        }
-      }
 
       const action: AssistantActionType =
         data.action === 'check' ||
@@ -1081,11 +1096,14 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       const isPureChat =
         data.understood !== false && data.intentType === 'chat' && !hasAnyIntent;
       const wasUnderstood = data.understood !== false && (hasAnyIntent || isPureChat);
+      const userLogText = transcriptText || payload.text?.trim() || '';
+      if (userLogText) {
+        lastInputTextRef.current = userLogText;
+      }
 
       if (wasUnderstood) {
-        const userLogText = transcriptText || payload.text?.trim() || '(voice message)';
         appendDenzelChatTurns([
-          { role: 'user', text: userLogText.slice(0, 180), timestamp: Date.now() },
+          { role: 'user', text: (userLogText || '(voice message)').slice(0, 180), timestamp: Date.now() },
           {
             role: 'denzel',
             text: replyText.slice(0, 220),
@@ -1093,6 +1111,59 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             timestamp: Date.now() + 1,
           },
         ]);
+
+        if (
+          data.isCorrectionToLastTurn &&
+          lastApprovedExampleRef.current &&
+          Date.now() <= lastApprovedExampleRef.current.expiresAt
+        ) {
+          removeDenzelApprovedExampleById(lastApprovedExampleRef.current.id);
+          lastApprovedExampleRef.current = null;
+        }
+
+        const learnWrong = data.correctionLearn?.wrongValue?.trim() || '';
+        const learnRight = data.correctionLearn?.rightValue?.trim() || '';
+        if (learnWrong && learnRight) {
+          recordDenzelCorrection(
+            learnWrong,
+            learnRight,
+            data.correctionLearn?.fieldLabel?.trim() || 'Voice fix'
+          );
+        }
+      }
+
+      let recordedApprovedId: string | undefined;
+      if (
+        wasUnderstood &&
+        !isPureChat &&
+        conflicts.length === 0 &&
+        !sanityWarningText &&
+        (changes.length > 0 || memDiff.changed)
+      ) {
+        const patchKeys = aiPatches.map((p) =>
+          typeof p.dayIndex === 'number' ? `day:${p.dayIndex}:${p.field}` : p.field
+        );
+        const appliedSummary =
+          changes.slice(0, 5).join('; ') || (memDiff.changed ? 'Saved rule/memory' : '');
+        const approved = recordDenzelApprovedExample(
+          userLogText,
+          appliedSummary,
+          patchKeys
+        );
+        if (approved) {
+          recordedApprovedId = approved.id;
+          lastApprovedExampleRef.current = {
+            id: approved.id,
+            expiresAt: Date.now() + 5 * 60 * 1000,
+          };
+        }
+      }
+
+      if (changed) {
+        onUpdateSheet(nextSheet);
+        if (aiPatches.length > 0) {
+          onAiPatchedFields?.(aiPatches, recordedApprovedId);
+        }
       }
 
       const firstPatch = aiPatches[0];
@@ -1179,9 +1250,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       } else {
         consecutiveFailCountRef.current = 0;
         setOrbPhase('sorted');
-        sortedResetTimerRef.current = window.setTimeout(() => {
-          setOrbPhase((cur) => (cur === 'sorted' ? 'idle' : cur));
-        }, 2000);
 
         if (action === 'signature') {
           setResultToast(null);
@@ -1195,25 +1263,24 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         } else if (action === 'check') {
           setResultToast(null);
           onOpenCheck();
+        } else if (sanityWarningText) {
+          showToast({
+            id: Date.now(),
+            title: 'Denzel check',
+            reply: replyText,
+            transcript: transcriptText || undefined,
+            sanityWarning: sanityWarningText,
+            changes,
+            conflicts: [],
+            conflictStatus: 'kept',
+            action,
+            canUndo: changed,
+            isSortedSuccess: true,
+            defaultWrongHint: firstPatch?.value || transcriptText,
+            defaultFieldHint: firstPatch?.fieldLabel || 'Work / Site',
+          });
         } else {
-          showToast(
-            {
-              id: Date.now(),
-              title: memDiff.changed && changes.length === 0 ? 'Denzel learned' : 'Denzel sorted',
-              reply: replyText,
-              transcript: transcriptText || undefined,
-              sanityWarning: sanityWarningText || undefined,
-              changes,
-              conflicts: [],
-              conflictStatus: 'kept',
-              action,
-              canUndo: changed,
-              isSortedSuccess: true,
-              defaultWrongHint: firstPatch?.value || transcriptText,
-              defaultFieldHint: firstPatch?.fieldLabel || 'Work / Site',
-            },
-            sanityWarningText ? undefined : 5500
-          );
+          setResultToast(null);
         }
       }
     } catch (err) {
@@ -1502,24 +1569,45 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const handleResolveConflict = (overwrite: boolean) => {
     if (!resultToast || resultToast.conflictStatus !== 'pending') return;
     if (overwrite) {
-      const { nextSheet, changed, aiPatches } = applyConflictPatchesToSheet(
+      const { nextSheet, changes, changed, aiPatches } = applyConflictPatchesToSheet(
         sheetRef.current,
         resultToast.conflicts
       );
+      let recordedApprovedId: string | undefined;
+      if (changed && changes.length > 0 && lastInputTextRef.current) {
+        const patchKeys = aiPatches.map((p) =>
+          typeof p.dayIndex === 'number' ? `day:${p.dayIndex}:${p.field}` : p.field
+        );
+        const approved = recordDenzelApprovedExample(
+          lastInputTextRef.current,
+          changes.slice(0, 5).join('; '),
+          patchKeys
+        );
+        if (approved) {
+          recordedApprovedId = approved.id;
+          lastApprovedExampleRef.current = {
+            id: approved.id,
+            expiresAt: Date.now() + 5 * 60 * 1000,
+          };
+        }
+      }
       if (changed) {
         onUpdateSheet(nextSheet);
         if (aiPatches.length > 0) {
-          onAiPatchedFields?.(aiPatches);
+          onAiPatchedFields?.(aiPatches, recordedApprovedId);
         }
       }
+    } else if (
+      lastApprovedExampleRef.current &&
+      Date.now() <= lastApprovedExampleRef.current.expiresAt
+    ) {
+      removeDenzelApprovedExampleById(lastApprovedExampleRef.current.id);
+      lastApprovedExampleRef.current = null;
     }
     clearTimers();
     setResultToast(null);
     setOrbPhase('sorted');
     hapticTap(14);
-    sortedResetTimerRef.current = window.setTimeout(() => {
-      setOrbPhase((cur) => (cur === 'sorted' ? 'idle' : cur));
-    }, 2000);
   };
 
   const formatTimer = (secs: number) =>

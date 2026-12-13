@@ -530,6 +530,18 @@ async function startServer() {
             .slice(-6)
         : [];
 
+      const approvedList = Array.isArray(body.approvedExamples)
+        ? body.approvedExamples
+            .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+            .map((a) => {
+              const inp = sanitizeShortString(a.inputText, 120);
+              const sum = sanitizeShortString(a.appliedSummary, 140);
+              return inp && sum ? `"${inp}" => ${sum}` : '';
+            })
+            .filter(Boolean)
+            .slice(0, 20)
+        : [];
+
       const learnedObj =
         body.learnedPatterns && typeof body.learnedPatterns === 'object'
           ? (body.learnedPatterns as Record<string, unknown>)
@@ -599,6 +611,7 @@ async function startServer() {
         workPresets.length ? `Tasks: ${workPresets.join(' | ')}` : '',
         memoryNotes.length ? `Memory: ${memoryNotes.join(' | ')}` : '',
         correctionsList.length ? `PastCorrections: ${correctionsList.join(' | ')}` : '',
+        approvedList.length ? `ApprovedExamples: ${approvedList.join(' | ')}` : '',
         learnedParts.length ? `UserHabits: ${learnedParts.join(' ; ')}` : '',
         recentTurnsList.length ? `RecentConversation:\n  ${recentTurnsList.join('\n  ')}` : '',
         userText ? `Message: ${userText}` : 'Listen to the attached voice command and fill/update the sheet.',
@@ -639,9 +652,10 @@ RULES:
 10. TIMES/LODGE: 24h HH:MM. Lodge as "£50".
 11. MEMORY & SELF-LEARNING (CRITICAL!):
    - "PastCorrections" shows mistakes you previously made and how the user fixed them ("wrong" -> "right"). ALWAYS obey PastCorrections and NEVER repeat the wrong mapping!
+   - "ApprovedExamples" shows previous commands/phrasing confirmed correct by the user. Reuse those exact successful mappings when similar commands appear (unless PastCorrections overrides them).
    - "Memory" shows explicit user rules. Always apply them.
-   - "RecentConversation" shows the last few turns. If the user says a follow-up ("actually change that to Thursday", "ne, trečiadienį", "pridėk ten pat...", "keep the rest the same"), resolve which day/field they mean from RecentConversation and set overwriteConfirmed=true when correcting a previous turn.
-   - "UserHabits" shows known Site->Job No pairs and typical shift times from past weeks. If a spoken site matches a KnownSiteJobs entry and the user did not speak a job number, keep the site line clean OR note the usual Job No in sanityWarning (e.g. "Usually Iceland Hull is Job No: 5620 — tap to add if needed."). If a day's shift looks oddly short/early compared to TypicalShift (e.g. 07:00–09:00 instead of 19:00), emit a cheeky short Brummie sanityWarning.
+   - "RecentConversation" shows the last few turns. If the user rejects or corrects the last turn ("negerai", "blogai", "neteisingai", "ne taip", "pakeisk", "pataisyk", "actually...", "wrong", "no, change that to...", "not X, Y"), resolve the field/day from RecentConversation, set isCorrectionToLastTurn=true, set overwriteConfirmed=true so it updates directly, and fill correctionLearn={wrongValue, rightValue, fieldLabel} whenever a clear wrong->right fix exists.
+   - "UserHabits" shows known Site->Job No pairs and typical shift times from past weeks. ONLY emit sanityWarning when there is a genuine error or impossible time (e.g. finish time earlier than start time, or an impossibly long shift); NEVER emit sanityWarning for optional hints on a valid command.
    - "Atsimink/remember" -> memorySave; "pamiršk/forget" -> memoryForget.
 12. TRANSCRIPT: ALWAYS populate "transcript" with a short, faithful transcription of what the user actually said in the audio (or typed in Message), so they can see what you heard and teach you if anything was misheard.
 13. ACTIONS: "check" (patikrink/missing), "share" (siųsk PDF), "preview" (peržiūrėti PDF), "signature" (parašas/signature please/open signature pad), else "none".
@@ -658,6 +672,15 @@ RULES:
           weekTemplate: { type: Type.STRING },
           transcript: { type: Type.STRING },
           sanityWarning: { type: Type.STRING },
+          isCorrectionToLastTurn: { type: Type.BOOLEAN },
+          correctionLearn: {
+            type: Type.OBJECT,
+            properties: {
+              wrongValue: { type: Type.STRING },
+              rightValue: { type: Type.STRING },
+              fieldLabel: { type: Type.STRING },
+            },
+          },
           reply: { type: Type.STRING },
           action: { type: Type.STRING },
           memorySave: { type: Type.ARRAY, items: { type: Type.STRING } },
@@ -771,12 +794,29 @@ RULES:
         typeof parsed.sanityWarning === 'string' && parsed.sanityWarning.trim()
           ? parsed.sanityWarning.trim().slice(0, 220)
           : undefined;
+      const isCorrectionToLastTurn = Boolean(parsed.isCorrectionToLastTurn);
+      const rawCorrectionLearn =
+        parsed.correctionLearn && typeof parsed.correctionLearn === 'object'
+          ? (parsed.correctionLearn as Record<string, unknown>)
+          : null;
+      const correctionLearn =
+        rawCorrectionLearn &&
+        sanitizeShortString(rawCorrectionLearn.wrongValue, 160) &&
+        sanitizeShortString(rawCorrectionLearn.rightValue, 160)
+          ? {
+              wrongValue: sanitizeShortString(rawCorrectionLearn.wrongValue, 160),
+              rightValue: sanitizeShortString(rawCorrectionLearn.rightValue, 160),
+              fieldLabel: sanitizeShortString(rawCorrectionLearn.fieldLabel, 32) || 'Voice fix',
+            }
+          : undefined;
 
       res.json({
         understood: typeof parsed.understood === 'boolean' ? parsed.understood : true,
         intentType,
         transcript,
         sanityWarning,
+        isCorrectionToLastTurn,
+        correctionLearn,
         reply: typeof parsed.reply === 'string' ? parsed.reply : 'Sorted, bab!',
         action,
         memorySave: Array.isArray(parsed.memorySave)

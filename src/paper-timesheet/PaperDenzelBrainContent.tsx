@@ -1,16 +1,18 @@
 import React, { useEffect, useState } from 'react';
-import { Brain, MessageSquareOff, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { Brain, CheckCircle2, MessageSquareOff, Plus, Sparkles, Trash2 } from 'lucide-react';
 import {
   DENZEL_BRAIN_UPDATED_EVENT,
   clearDenzelChatHistory,
+  loadDenzelApprovedExamples,
   loadDenzelChatHistory,
   loadDenzelCorrections,
   loadDenzelMemoryList,
   recordDenzelCorrection,
+  removeDenzelApprovedExampleById,
   saveDenzelCorrections,
   saveDenzelMemoryList,
 } from './storage';
-import type { DenzelCorrection } from './types';
+import type { DenzelApprovedExample, DenzelCorrection } from './types';
 
 interface PaperDenzelBrainContentProps {
   open: boolean;
@@ -19,6 +21,9 @@ interface PaperDenzelBrainContentProps {
 export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = ({ open }) => {
   const [memory, setMemory] = useState<string[]>(() => loadDenzelMemoryList());
   const [corrections, setCorrections] = useState<DenzelCorrection[]>(() => loadDenzelCorrections());
+  const [approved, setApproved] = useState<DenzelApprovedExample[]>(() =>
+    loadDenzelApprovedExamples()
+  );
   const [chatCount, setChatCount] = useState<number>(() => loadDenzelChatHistory().length);
 
   const [newRule, setNewRule] = useState('');
@@ -28,6 +33,7 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
   const syncFromStorage = () => {
     setMemory(loadDenzelMemoryList());
     setCorrections(loadDenzelCorrections());
+    setApproved(loadDenzelApprovedExamples());
     setChatCount(loadDenzelChatHistory().length);
   };
 
@@ -72,6 +78,10 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
     saveDenzelCorrections(next);
   };
 
+  const handleDeleteApproved = (id: string) => {
+    setApproved(removeDenzelApprovedExampleById(id));
+  };
+
   return (
     <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-3">
       {/* Header status + clear conversation context */}
@@ -82,7 +92,7 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
             <span>Denzel Self-Learning Brain</span>
           </div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-            {memory.length} rules · {corrections.length} learned fixes · {chatCount} chat turns
+            {approved.length} approved · {corrections.length} fixes · {memory.length} rules
           </p>
         </div>
         {chatCount > 0 && (
@@ -100,7 +110,52 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
         )}
       </div>
 
-      {/* Section 1: Learned Mistake Fixes */}
+      {/* Section 1: Confirmed Approved Understandings */}
+      <section className="space-y-2">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span>Approved Understandings</span>
+          </h3>
+          <span className="text-[10px] font-semibold text-slate-400">Auto-confirmed</span>
+        </div>
+
+        {approved.length === 0 ? (
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 rounded-xl border border-dashed border-slate-200 dark:border-slate-700 px-3 py-2">
+            Clean fills are saved here automatically. If you edit or tell Denzel to change one,
+            it is removed and learned as a fix.
+          </p>
+        ) : (
+          <div className="space-y-1.5">
+            {approved.map((item) => (
+              <div
+                key={item.id}
+                className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 px-2.5 py-1.5 flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0 text-[11px] leading-snug space-y-0.5">
+                  <div className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                    &ldquo;{item.inputText}&rdquo;
+                  </div>
+                  <div className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 truncate">
+                    → {item.appliedSummary}
+                    {item.hits && item.hits > 1 ? ` ×${item.hits}` : ''}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteApproved(item.id)}
+                  aria-label="Delete approved understanding"
+                  className="min-h-[28px] min-w-[28px] rounded-lg flex items-center justify-center text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Section 2: Learned Mistake Fixes */}
       <section className="space-y-2">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
@@ -145,8 +200,8 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
 
         {corrections.length === 0 ? (
           <p className="text-[11px] text-slate-500 dark:text-slate-400 rounded-xl border border-dashed border-slate-200 dark:border-slate-700 px-3 py-2">
-            When you fix a cell Denzel just filled, or tap &ldquo;Fix &amp; Learn&rdquo; on his
-            transcript, it appears here automatically.
+            When you fix a cell Denzel just filled, or tell him he got it wrong, it appears here
+            automatically.
           </p>
         ) : (
           <div className="space-y-1.5">
@@ -182,7 +237,7 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
         )}
       </section>
 
-      {/* Section 2: Saved Rules / Memory */}
+      {/* Section 3: Saved Rules / Memory */}
       <section className="space-y-2">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-extrabold text-slate-900 dark:text-white">

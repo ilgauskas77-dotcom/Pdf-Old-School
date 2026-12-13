@@ -88,3 +88,12 @@ export interface DenzelChatTurn {
   timestamp: number;
 }
 
+export interface DenzelApprovedExample {
+  id: string;
+  inputText: string;
+  appliedSummary: string;
+  patchKeys: string[];
+  createdAt: string;
+  hits?: number;
+}
+

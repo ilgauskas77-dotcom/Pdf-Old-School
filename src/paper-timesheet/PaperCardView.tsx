@@ -30,7 +30,7 @@ interface PaperCardViewProps {
   sheet: PaperSheetData;
   onUpdateSheetTyping: (next: PaperSheetData) => void;
   onCommitSheet: (next: PaperSheetData) => void;
-  onFieldFocus: () => void;
+  onFieldFocus: (headerField?: 'employee' | 'foreman') => void;
   onDayFieldFocus: (dayIndex: number, field: keyof PaperDayRow) => void;
   onFieldBlur: () => void;
   onOpenWeekPicker: () => void;
@@ -179,7 +179,7 @@ export const PaperCardView: React.FC<PaperCardViewProps> = ({
                 type="text"
                 maxLength={80}
                 value={sheet.employee}
-                onFocus={onFieldFocus}
+                onFocus={() => onFieldFocus('employee')}
                 onBlur={onFieldBlur}
                 onChange={(e) => onUpdateSheetTyping({ ...sheet, employee: e.target.value })}
                 placeholder="Full name"
@@ -194,7 +194,7 @@ export const PaperCardView: React.FC<PaperCardViewProps> = ({
                 type="text"
                 maxLength={80}
                 value={sheet.foreman}
-                onFocus={onFieldFocus}
+                onFocus={() => onFieldFocus('foreman')}
                 onBlur={onFieldBlur}
                 onChange={(e) => onUpdateSheetTyping({ ...sheet, foreman: e.target.value })}
                 placeholder="Foreman name"

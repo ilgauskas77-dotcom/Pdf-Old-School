@@ -7,6 +7,8 @@ import {
   Info,
   LayoutList,
   Loader2,
+  Moon,
+  Sun,
   Trash2,
   WifiOff,
   X,
@@ -43,6 +45,7 @@ import {
   loadPaperViewMode,
   loadPaperWeeksHistory,
   recordDenzelCorrection,
+  removeDenzelApprovedExampleById,
   sanitizeHoursTyping,
   sanitizeLodgeTyping,
   sanitizeTimeTyping,
@@ -482,6 +485,9 @@ export const PaperTimesheetApp: React.FC = () => {
   } | null>(null);
 
   const [themeMode, setThemeMode] = useState<PaperThemeMode>(() => loadPaperThemeMode());
+  const [systemDark, setSystemDark] = useState<boolean>(() =>
+    typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches
+  );
   const [viewMode, setViewMode] = useState<PaperViewMode>(() => loadPaperViewMode());
   const viewModeRef = useRef<PaperViewMode>(viewMode);
   viewModeRef.current = viewMode;
@@ -492,8 +498,9 @@ export const PaperTimesheetApp: React.FC = () => {
   const [learnedNotice, setLearnedNotice] = useState<string | null>(null);
   const learnedNoticeTimerRef = useRef<number | null>(null);
   const recentAiPatchesRef = useRef<
-    Map<string, { value: string; fieldLabel: string; expiresAt: number }>
+    Map<string, { value: string; fieldLabel: string; expiresAt: number; exampleId?: string }>
   >(new Map());
+  const lastAiSessionRef = useRef<{ exampleId: string; expiresAt: number } | null>(null);
   const activeEditingFieldRef = useRef<{
     patchKey: string;
     dayIndex?: number;
@@ -516,10 +523,16 @@ export const PaperTimesheetApp: React.FC = () => {
     savePaperThemeMode(themeMode);
     if (themeMode !== 'auto') return;
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const onChange = () => applyPaperThemeMode('auto');
+    setSystemDark(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => {
+      setSystemDark(e.matches);
+      applyPaperThemeMode('auto');
+    };
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, [themeMode]);
+
+  const isDarkTheme = themeMode === 'dark' || (themeMode === 'auto' && systemDark);
 
   useEffect(() => {
     return () => {
@@ -696,14 +709,85 @@ export const PaperTimesheetApp: React.FC = () => {
     }, 180);
   }, []);
 
+  const showLearnedNoticeToast = useCallback((msg: string) => {
+    setLearnedNotice(msg);
+    if (learnedNoticeTimerRef.current !== null) {
+      window.clearTimeout(learnedNoticeTimerRef.current);
+    }
+    learnedNoticeTimerRef.current = window.setTimeout(() => {
+      setLearnedNotice(null);
+    }, 3000);
+  }, []);
+
+  const recordAiPatchedFields = useCallback(
+    (patches: AiAppliedPatch[], approvedExampleId?: string) => {
+      const expiresAt = Date.now() + 5 * 60 * 1000;
+      if (approvedExampleId) {
+        lastAiSessionRef.current = { exampleId: approvedExampleId, expiresAt };
+      }
+      for (const p of patches) {
+        const key = typeof p.dayIndex === 'number' ? `day:${p.dayIndex}:${p.field}` : p.field;
+        recentAiPatchesRef.current.set(key, {
+          value: p.value.trim(),
+          fieldLabel: p.fieldLabel,
+          expiresAt,
+          exampleId: approvedExampleId,
+        });
+      }
+    },
+    []
+  );
+
+  const checkAutoCorrectionForPatchKey = useCallback(
+    (patchKey: string, currentVal: string, fallbackLabel: string) => {
+      const entry = recentAiPatchesRef.current.get(patchKey);
+      if (!entry) return;
+      recentAiPatchesRef.current.delete(patchKey);
+      if (Date.now() > entry.expiresAt) return;
+      const cleanNew = currentVal.trim();
+      if (cleanNew.toLowerCase() === entry.value.toLowerCase()) return;
+      if (entry.exampleId) {
+        removeDenzelApprovedExampleById(entry.exampleId);
+        if (lastAiSessionRef.current?.exampleId === entry.exampleId) {
+          lastAiSessionRef.current = null;
+        }
+      }
+      if (!cleanNew) return;
+      recordDenzelCorrection(entry.value, cleanNew, entry.fieldLabel || fallbackLabel);
+      showLearnedNoticeToast(`Denzel learned: "${entry.value}" -> "${cleanNew}"`);
+    },
+    [showLearnedNoticeToast]
+  );
+
   const commitSheetWithHistory = useCallback(
-    (next: PaperSheetData) => {
+    (next: PaperSheetData, fromAi = false) => {
+      if (!fromAi && recentAiPatchesRef.current.size > 0) {
+        for (const [key, entry] of Array.from(recentAiPatchesRef.current.entries())) {
+          if (Date.now() > entry.expiresAt) {
+            recentAiPatchesRef.current.delete(key);
+            continue;
+          }
+          let newVal = '';
+          if (key === 'employee') {
+            newVal = next.employee.trim();
+          } else if (key === 'foreman') {
+            newVal = next.foreman.trim();
+          } else if (key.startsWith('day:')) {
+            const [, dStr, field] = key.split(':');
+            const row = next.days[Number(dStr)];
+            newVal = row ? String(row[field as keyof PaperDayRow] ?? '').trim() : '';
+          }
+          if (newVal.toLowerCase() !== entry.value.toLowerCase()) {
+            checkAutoCorrectionForPatchKey(key, newVal, entry.fieldLabel);
+          }
+        }
+      }
       pushHistorySnapshot(sheetRef.current);
       typingUndoCapturedRef.current = false;
       setSheet(next);
       flushDebouncedSave(next);
     },
-    [pushHistorySnapshot, flushDebouncedSave]
+    [checkAutoCorrectionForPatchKey, pushHistorySnapshot, flushDebouncedSave]
   );
 
   // Used during character-by-character typing (captures snapshot on first keystroke in focused field)
@@ -717,42 +801,6 @@ export const PaperTimesheetApp: React.FC = () => {
       scheduleDebouncedSave(next);
     },
     [pushHistorySnapshot, scheduleDebouncedSave]
-  );
-
-  const showLearnedNoticeToast = useCallback((msg: string) => {
-    setLearnedNotice(msg);
-    if (learnedNoticeTimerRef.current !== null) {
-      window.clearTimeout(learnedNoticeTimerRef.current);
-    }
-    learnedNoticeTimerRef.current = window.setTimeout(() => {
-      setLearnedNotice(null);
-    }, 3000);
-  }, []);
-
-  const recordAiPatchedFields = useCallback((patches: AiAppliedPatch[]) => {
-    const expiresAt = Date.now() + 2 * 60 * 1000;
-    for (const p of patches) {
-      const key = typeof p.dayIndex === 'number' ? `day:${p.dayIndex}:${p.field}` : p.field;
-      recentAiPatchesRef.current.set(key, {
-        value: p.value.trim(),
-        fieldLabel: p.fieldLabel,
-        expiresAt,
-      });
-    }
-  }, []);
-
-  const checkAutoCorrectionForPatchKey = useCallback(
-    (patchKey: string, currentVal: string, fallbackLabel: string) => {
-      const entry = recentAiPatchesRef.current.get(patchKey);
-      if (!entry) return;
-      recentAiPatchesRef.current.delete(patchKey);
-      if (Date.now() > entry.expiresAt) return;
-      const cleanNew = currentVal.trim();
-      if (!cleanNew || cleanNew.toLowerCase() === entry.value.toLowerCase()) return;
-      recordDenzelCorrection(entry.value, cleanNew, entry.fieldLabel || fallbackLabel);
-      showLearnedNoticeToast(`Denzel learned: "${entry.value}" -> "${cleanNew}"`);
-    },
-    [showLearnedNoticeToast]
   );
 
   const handleFieldFocus = (headerField?: 'employee' | 'foreman') => {
@@ -805,6 +853,10 @@ export const PaperTimesheetApp: React.FC = () => {
   const handleUndo = useCallback(() => {
     const stack = undoStackRef.current;
     if (!stack.length) return;
+    if (lastAiSessionRef.current && Date.now() <= lastAiSessionRef.current.expiresAt) {
+      removeDenzelApprovedExampleById(lastAiSessionRef.current.exampleId);
+      lastAiSessionRef.current = null;
+    }
     const prev = stack[stack.length - 1];
     undoStackRef.current = stack.slice(0, -1);
     redoStackRef.current = [...redoStackRef.current.slice(-49), clonePaperSheet(sheetRef.current)];
@@ -967,6 +1019,17 @@ export const PaperTimesheetApp: React.FC = () => {
 
   const executeClearTarget = useCallback(
     (target: ClearCellTarget) => {
+      const patchKey = `day:${target.dayIndex}:${target.field}`;
+      const aiEntry = recentAiPatchesRef.current.get(patchKey);
+      if (aiEntry) {
+        recentAiPatchesRef.current.delete(patchKey);
+        if (aiEntry.exampleId && Date.now() <= aiEntry.expiresAt) {
+          removeDenzelApprovedExampleById(aiEntry.exampleId);
+          if (lastAiSessionRef.current?.exampleId === aiEntry.exampleId) {
+            lastAiSessionRef.current = null;
+          }
+        }
+      }
       const current = sheetRef.current;
       const days = current.days.map((row, idx) => {
         if (idx !== target.dayIndex) return row;
@@ -1829,6 +1892,19 @@ export const PaperTimesheetApp: React.FC = () => {
             </div>
             <button
               type="button"
+              onClick={() => setThemeMode(isDarkTheme ? 'light' : 'dark')}
+              aria-label={isDarkTheme ? 'Switch to light mode' : 'Switch to dark mode'}
+              title={isDarkTheme ? 'Switch to light mode' : 'Switch to dark mode'}
+              className="min-h-[34px] sm:min-h-[36px] min-w-[34px] sm:min-w-[36px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-amber-400 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer shrink-0"
+            >
+              {isDarkTheme ? (
+                <Sun className="w-4 h-4 shrink-0" />
+              ) : (
+                <Moon className="w-4 h-4 shrink-0" />
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => setAboutOpen(true)}
               aria-label="How to use GranSheet"
               className="min-h-[34px] sm:min-h-[36px] px-2 sm:px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1 cursor-pointer whitespace-nowrap"
@@ -1853,7 +1929,7 @@ export const PaperTimesheetApp: React.FC = () => {
           sheet={sheet}
           onUpdateSheetTyping={commitTypingChange}
           onCommitSheet={commitSheetWithHistory}
-          onFieldFocus={() => handleFieldFocus()}
+          onFieldFocus={(headerField) => handleFieldFocus(headerField)}
           onDayFieldFocus={handleDayFieldFocus}
           onFieldBlur={handleFieldBlur}
           onOpenWeekPicker={() => setWeekPickerOpen(true)}
@@ -2623,15 +2699,13 @@ export const PaperTimesheetApp: React.FC = () => {
         onDeleteSavedWeek={handleDeleteSavedWeek}
       />
 
-      {/* Dedicated Paper Tools Modal (Pay, Theme, Works, Sites) */}
+      {/* Dedicated Paper Tools Modal (Pay, Works, Sites, Brain) */}
       <PaperToolsSheet
         open={toolsOpen}
         sheet={sheet}
         initialTab={toolsInitialTab}
         openSeq={toolsOpenSeq}
         initialFocus={toolsInitialFocus}
-        themeMode={themeMode}
-        onChangeThemeMode={(mode) => setThemeMode(mode)}
         onClose={() => setToolsOpen(false)}
         onUpdateSheet={commitSheetWithHistory}
       />
@@ -2826,7 +2900,7 @@ export const PaperTimesheetApp: React.FC = () => {
           lodgeDisplay: headerLodgeDisplay,
           hasSignature: Boolean(sheet.signature),
         }}
-        onUpdateSheet={commitSheetWithHistory}
+        onUpdateSheet={(next) => commitSheetWithHistory(next, true)}
         onAiPatchedFields={recordAiPatchedFields}
         onUndo={handleUndo}
         onOpenCheck={() => {

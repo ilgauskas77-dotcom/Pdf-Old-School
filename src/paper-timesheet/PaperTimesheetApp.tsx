@@ -240,6 +240,7 @@ const CenteredPaperTextarea: React.FC<CenteredPaperTextareaProps> = ({
           ref={ref}
           data-paper-focus={focusKey}
           rows={1}
+          enterKeyHint="enter"
           aria-label={ariaLabel}
           maxLength={maxLength}
           value={value}

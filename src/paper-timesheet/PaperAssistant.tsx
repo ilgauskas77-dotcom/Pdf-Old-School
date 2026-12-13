@@ -24,6 +24,7 @@ import {
   getMondayIso,
   loadPaperSitePresets,
   loadPaperWorkCategories,
+  normalizeSiteLocation,
 } from './storage';
 import type { PaperDayRow, PaperSheetData } from './types';
 
@@ -405,8 +406,8 @@ function planAssistantUpdates(
     }
 
     if (typeof upd.location === 'string' && upd.location.trim()) {
-      const val = upd.location.trim().slice(0, 180);
-      tryApplyField('location', val, `${dayLabel} Site: ${val}`);
+      const val = normalizeSiteLocation(upd.location).slice(0, 180);
+      tryApplyField('location', val, `${dayLabel} Site: ${val.replace(/\r?\n+/g, ' · ')}`);
     }
 
     let amWasDeferredToConflict = false;

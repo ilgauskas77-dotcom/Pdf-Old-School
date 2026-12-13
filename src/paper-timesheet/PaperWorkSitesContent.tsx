@@ -13,11 +13,16 @@ import {
   DEFAULT_PAPER_SITE_PRESETS,
   DEFAULT_PAPER_WORK_CATEGORIES,
   DEFAULT_PAPER_WORK_PRESETS,
+  PAPER_MAIN_CLIENTS,
   PAPER_SHORT_DAYS,
+  UK_CITY_SUGGESTIONS,
+  buildFormattedSiteValue,
   findNextMissingPaperWorkSlot,
   loadPaperSitePresets,
   loadPaperWeeksHistory,
   loadPaperWorkCategories,
+  normalizeSiteLocation,
+  parseSiteValue,
   savePaperSitePresets,
   savePaperWorkCategories,
 } from './storage';
@@ -55,6 +60,9 @@ export const PaperWorkSitesContent: React.FC<PaperWorkSitesContentProps> = ({
   const [expandedCategoryId, setExpandedCategoryId] = useState<string | null>(null);
   const [sitePresets, setSitePresets] = useState<string[]>(() => loadPaperSitePresets());
   const [newText, setNewText] = useState('');
+  const [siteStore, setSiteStore] = useState('');
+  const [siteCity, setSiteCity] = useState('');
+  const [siteJobNo, setSiteJobNo] = useState('');
   const [filterText, setFilterText] = useState('');
   const [pendingSiteOverwrite, setPendingSiteOverwrite] = useState<{
     site: string;
@@ -71,6 +79,9 @@ export const PaperWorkSitesContent: React.FC<PaperWorkSitesContentProps> = ({
     setExpandedCategoryId(null);
     setSitePresets(loadPaperSitePresets());
     setNewText('');
+    setSiteStore('');
+    setSiteCity('');
+    setSiteJobNo('');
     setFilterText('');
     setPendingSiteOverwrite(null);
   }, [open]);
@@ -79,6 +90,11 @@ export const PaperWorkSitesContent: React.FC<PaperWorkSitesContentProps> = ({
     setFilterText('');
     setPendingSiteOverwrite(null);
   }, [tab]);
+
+  const builtSiteText = useMemo(
+    () => buildFormattedSiteValue(siteStore, siteCity, siteJobNo),
+    [siteStore, siteCity, siteJobNo]
+  );
 
   const allWorkItems = useMemo(
     () => workCategories.flatMap((c) => c.items),
@@ -143,7 +159,10 @@ export const PaperWorkSitesContent: React.FC<PaperWorkSitesContentProps> = ({
   };
 
   const handleAddPreset = (rawValue: string) => {
-    const trimmed = rawValue.trim().slice(0, tab === 'work' ? 350 : 180);
+    const trimmed =
+      tab === 'work'
+        ? rawValue.trim().slice(0, 350)
+        : normalizeSiteLocation(rawValue).slice(0, 180);
     if (!trimmed) return;
     const list = tab === 'work' ? allWorkItems : sitePresets;
     const exists = list.some((x) => x.toLowerCase() === trimmed.toLowerCase());
@@ -165,10 +184,13 @@ export const PaperWorkSitesContent: React.FC<PaperWorkSitesContentProps> = ({
       }
       saveCategories(next);
       setExpandedCategoryId('saved-custom');
+      setNewText('');
     } else {
       saveSiteList([trimmed, ...sitePresets]);
+      setSiteStore('');
+      setSiteCity('');
+      setSiteJobNo('');
     }
-    setNewText('');
   };
 
   const handleDeleteWorkItem = (categoryId: string, item: string) => {
@@ -380,33 +402,124 @@ export const PaperWorkSitesContent: React.FC<PaperWorkSitesContentProps> = ({
 
       {/* Add / Save new + Filter */}
       <div className="px-3.5 pt-2 pb-2 border-b border-slate-100 dark:border-slate-800 space-y-1.5 shrink-0">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            handleAddPreset(newText);
-          }}
-          className="flex items-center gap-1.5"
-        >
-          <input
-            type="text"
-            value={newText}
-            onChange={(e) => setNewText(e.target.value)}
-            maxLength={tab === 'work' ? 350 : 180}
-            placeholder={
-              tab === 'work' ? 'Type new work task to save…' : 'Type Job No & Site to save…'
-            }
-            aria-label={tab === 'work' ? 'New work task' : 'New job number and site'}
-            className="flex-1 min-w-0 min-h-[36px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-900 dark:text-slate-100"
-          />
-          <button
-            type="submit"
-            disabled={!newText.trim()}
-            className="min-h-[36px] px-3 rounded-xl bg-[#162d4b] hover:bg-[#1e3d66] disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0"
+        {tab === 'work' ? (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleAddPreset(newText);
+            }}
+            className="flex items-center gap-1.5"
           >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Save</span>
-          </button>
-        </form>
+            <input
+              type="text"
+              value={newText}
+              onChange={(e) => setNewText(e.target.value)}
+              maxLength={350}
+              placeholder="Type new work task to save…"
+              aria-label="New work task"
+              className="flex-1 min-w-0 min-h-[36px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-900 dark:text-slate-100"
+            />
+            <button
+              type="submit"
+              disabled={!newText.trim()}
+              className="min-h-[36px] px-3 rounded-xl bg-[#162d4b] hover:bg-[#1e3d66] disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Save</span>
+            </button>
+          </form>
+        ) : (
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-3 gap-1.5">
+              {PAPER_MAIN_CLIENTS.map((client) => {
+                const active = siteStore.trim().toLowerCase() === client.toLowerCase();
+                return (
+                  <button
+                    key={client}
+                    type="button"
+                    onClick={() => setSiteStore(active ? '' : client)}
+                    className={`min-h-[30px] px-2 rounded-lg border text-xs font-extrabold cursor-pointer transition-colors ${
+                      active
+                        ? 'border-[#162d4b] bg-[#162d4b] text-white dark:border-amber-500 dark:bg-amber-500 dark:text-slate-950'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {client}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-12 gap-1.5">
+              <input
+                type="text"
+                value={siteStore}
+                onChange={(e) => setSiteStore(e.target.value)}
+                maxLength={60}
+                placeholder="Store"
+                aria-label="Store or client name"
+                className="col-span-4 min-w-0 min-h-[34px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-900 dark:text-slate-100"
+              />
+              <input
+                type="text"
+                list="paper-uk-cities"
+                value={siteCity}
+                onChange={(e) => setSiteCity(e.target.value)}
+                maxLength={60}
+                placeholder="UK city (Hull…)"
+                aria-label="UK city or town"
+                className="col-span-5 min-w-0 min-h-[34px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-900 dark:text-slate-100"
+              />
+              <input
+                type="text"
+                inputMode="numeric"
+                value={siteJobNo}
+                onChange={(e) => setSiteJobNo(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                maxLength={6}
+                placeholder="Job 5620"
+                aria-label="4-digit job number"
+                className="col-span-3 min-w-0 min-h-[34px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold tabular-nums text-slate-900 dark:text-slate-100"
+              />
+              <datalist id="paper-uk-cities">
+                {UK_CITY_SUGGESTIONS.map((city) => (
+                  <option key={city} value={city} />
+                ))}
+              </datalist>
+            </div>
+
+            {builtSiteText && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/85 dark:bg-slate-800/60 p-1.5 flex items-center justify-between gap-1.5">
+                <div className="min-w-0 flex-1 px-1 text-[11px] font-bold leading-tight text-slate-900 dark:text-slate-100 whitespace-pre-line break-words">
+                  {builtSiteText}
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleAddPreset(builtSiteText)}
+                    className="min-h-[30px] px-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-bold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Save</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleApplySite(builtSiteText, false)}
+                    className="min-h-[30px] px-2 rounded-lg bg-[#162d4b] hover:bg-[#1e3d66] text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    {PAPER_SHORT_DAYS[selectedDay]}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleApplySite(builtSiteText, true)}
+                    className="min-h-[30px] px-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    Mon–Fri
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {sheetSuggestions.length > 0 && (
           <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
@@ -418,10 +531,10 @@ export const PaperWorkSitesContent: React.FC<PaperWorkSitesContentProps> = ({
                 key={item}
                 type="button"
                 onClick={() => handleAddPreset(item)}
-                className="min-h-[26px] max-w-[170px] px-2 rounded-lg border border-dashed border-sky-400/70 dark:border-sky-600/70 bg-sky-50/70 dark:bg-sky-950/30 hover:bg-sky-100 dark:hover:bg-sky-900/40 text-[11px] font-semibold text-sky-900 dark:text-sky-200 flex items-center gap-1 truncate cursor-pointer shrink-0"
+                className="min-h-[26px] max-w-[180px] px-2 rounded-lg border border-dashed border-sky-400/70 dark:border-sky-600/70 bg-sky-50/70 dark:bg-sky-950/30 hover:bg-sky-100 dark:hover:bg-sky-900/40 text-[11px] font-semibold text-sky-900 dark:text-sky-200 flex items-center gap-1 truncate cursor-pointer shrink-0"
               >
                 <Plus className="w-3 h-3 shrink-0" />
-                <span className="truncate">{item}</span>
+                <span className="truncate">{item.replace(/\r?\n+/g, ' · ')}</span>
               </button>
             ))}
           </div>
@@ -554,10 +667,20 @@ export const PaperWorkSitesContent: React.FC<PaperWorkSitesContentProps> = ({
               key={item}
               className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/45 p-2 space-y-2"
             >
-              <div className="flex items-center justify-between gap-2 pl-1">
-                <span className="flex-1 min-w-0 text-xs sm:text-[13px] font-extrabold text-slate-900 dark:text-slate-100 leading-snug break-words">
+              <div className="flex items-start justify-between gap-2 pl-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const parsed = parseSiteValue(item);
+                    setSiteStore(parsed.store);
+                    setSiteCity(parsed.city);
+                    setSiteJobNo(parsed.jobNo);
+                  }}
+                  title="Tap to edit city or job number above"
+                  className="flex-1 min-w-0 text-left text-xs sm:text-[13px] font-extrabold text-slate-900 dark:text-slate-100 leading-snug whitespace-pre-line break-words hover:text-[#162d4b] dark:hover:text-amber-400 cursor-pointer"
+                >
                   {item}
-                </span>
+                </button>
                 <button
                   type="button"
                   onClick={() => handleDeleteSite(item)}
@@ -641,7 +764,11 @@ export const PaperWorkSitesContent: React.FC<PaperWorkSitesContentProps> = ({
                   Overwrite existing site?
                 </h3>
                 <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
-                  Replace with <span className="font-bold text-slate-900 dark:text-white">“{pendingSiteOverwrite.site}”</span>?
+                  Replace with{' '}
+                  <span className="font-bold text-slate-900 dark:text-white whitespace-pre-line">
+                    “{pendingSiteOverwrite.site}”
+                  </span>
+                  ?
                 </p>
               </div>
             </div>
@@ -653,7 +780,9 @@ export const PaperWorkSitesContent: React.FC<PaperWorkSitesContentProps> = ({
                   className="text-xs flex items-baseline justify-between gap-2 text-amber-950 dark:text-amber-100"
                 >
                   <span className="font-extrabold shrink-0">{c.dayLabel}:</span>
-                  <span className="truncate font-medium opacity-90">{c.existing}</span>
+                  <span className="truncate font-medium opacity-90">
+                    {c.existing.replace(/\r?\n+/g, ' · ')}
+                  </span>
                 </div>
               ))}
             </div>

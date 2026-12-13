@@ -147,11 +147,216 @@ export const DEFAULT_PAPER_WORK_PRESETS: string[] = DEFAULT_PAPER_WORK_CATEGORIE
   (c) => c.items
 );
 
+export const PAPER_MAIN_CLIENTS = ['Spar', 'Iceland', 'Cognita'] as const;
+
 export const DEFAULT_PAPER_SITE_PRESETS: string[] = [
   'Spar',
   'Iceland',
   'Cognita',
 ];
+
+export const UK_CITY_SUGGESTIONS: string[] = [
+  'Hull',
+  'Leeds',
+  'York',
+  'London',
+  'Manchester',
+  'Birmingham',
+  'Sheffield',
+  'Liverpool',
+  'Bristol',
+  'Bradford',
+  'Doncaster',
+  'Wakefield',
+  'Newcastle',
+  'Sunderland',
+  'Middlesbrough',
+  'Nottingham',
+  'Leicester',
+  'Derby',
+  'Coventry',
+  'Wolverhampton',
+  'Stoke-on-Trent',
+  'Milton Keynes',
+  'Bedford',
+  'Peterborough',
+  'Cambridge',
+  'Oxford',
+  'Norwich',
+  'Ipswich',
+  'Colchester',
+  'Chelmsford',
+  'Luton',
+  'Northampton',
+  'Lincoln',
+  'Grimsby',
+  'Scunthorpe',
+  'Scarborough',
+  'Harrogate',
+  'Halifax',
+  'Huddersfield',
+  'Barnsley',
+  'Rotherham',
+  'Chesterfield',
+  'Preston',
+  'Blackpool',
+  'Lancaster',
+  'Carlisle',
+  'Chester',
+  'Gloucester',
+  'Cheltenham',
+  'Swindon',
+  'Reading',
+  'Slough',
+  'Guildford',
+  'Brighton',
+  'Portsmouth',
+  'Southampton',
+  'Bournemouth',
+  'Exeter',
+  'Plymouth',
+  'Canterbury',
+  'Maidstone',
+  'Cardiff',
+  'Swansea',
+  'Newport',
+  'Edinburgh',
+  'Glasgow',
+  'Aberdeen',
+  'Dundee',
+  'Belfast',
+];
+
+function formatCityName(rawCity: string): string {
+  const clean = rawCity.trim().replace(/\s+/g, ' ');
+  if (!clean) return '';
+  if (/[A-Z]/.test(clean) && /[a-z]/.test(clean)) {
+    return clean;
+  }
+  const smallWords = new Set(['on', 'upon', 'under', 'in', 'by', 'of', 'the', 'and', 'de']);
+  return clean
+    .split(' ')
+    .map((word, idx) => {
+      if (!word) return word;
+      return word
+        .split('-')
+        .map((part, pIdx) => {
+          const lower = part.toLowerCase();
+          if (idx > 0 && pIdx === 0 && smallWords.has(lower)) return lower;
+          return lower.charAt(0).toUpperCase() + lower.slice(1);
+        })
+        .join('-');
+    })
+    .join(' ');
+}
+
+function normalizeStoreCasing(line: string): string {
+  return line
+    .trim()
+    .replace(/\.+$/, '')
+    .replace(/\bspar\b/gi, 'Spar')
+    .replace(/\biceland\b/gi, 'Iceland')
+    .replace(/\bcognita\b/gi, 'Cognita')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function buildFormattedSiteValue(store: string, city: string, jobNo: string): string {
+  const cleanStore = normalizeStoreCasing(store);
+  const cleanCity = formatCityName(city);
+  const cleanDigits = jobNo.replace(/\D/g, '').slice(0, 6);
+  const line1 = [cleanStore, cleanCity].filter(Boolean).join(' ').trim();
+  if (!line1 && !cleanDigits) return '';
+  if (!cleanDigits) return line1;
+  return line1 ? `${line1}\nJob No: ${cleanDigits}` : `Job No: ${cleanDigits}`;
+}
+
+export function parseSiteValue(raw: string): { store: string; city: string; jobNo: string } {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  let line1 = lines[0] ?? '';
+  let jobNo = '';
+
+  if (lines.length >= 2) {
+    const jobLineMatch = lines[1].match(
+      /^(?:(?:job\s*(?:number|no\.?|nr\.?|#)?|nr\.?|no\.?)\s*[:#-]?\s*)?(\d{3,6})\.?$/i
+    );
+    if (jobLineMatch) {
+      jobNo = jobLineMatch[1];
+    }
+  } else if (line1) {
+    const inlineJobMatch = line1.match(
+      /^(.+?)[,\s;-]+(?:job\s*(?:number|no\.?|nr\.?|#)?|nr\.?|no\.?)\s*[:#-]?\s*(\d{3,6})\.?$/i
+    );
+    if (inlineJobMatch) {
+      line1 = inlineJobMatch[1].trim();
+      jobNo = inlineJobMatch[2];
+    } else {
+      const bareDigitsMatch = line1.match(/^([a-zA-Z][a-zA-Z\s.'/-]+?)[,\s-]+#?(\d{4})\.?$/);
+      if (bareDigitsMatch) {
+        line1 = bareDigitsMatch[1].trim();
+        jobNo = bareDigitsMatch[2];
+      }
+    }
+  }
+
+  let store = '';
+  let city = '';
+  const trimmedLine1 = normalizeStoreCasing(line1);
+  const knownStore = PAPER_MAIN_CLIENTS.find((c) =>
+    new RegExp(`^${c}(?:\\s+(.*))?$`, 'i').test(trimmedLine1)
+  );
+  if (knownStore) {
+    store = knownStore;
+    city = trimmedLine1.slice(knownStore.length).trim();
+  } else {
+    store = trimmedLine1;
+  }
+
+  return { store, city, jobNo };
+}
+
+export function normalizeSiteLocation(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  if (lines.length >= 2) {
+    const line1 = normalizeStoreCasing(lines[0]);
+    const rest = lines.slice(1).map((l, idx) => {
+      if (idx === 0) {
+        const m = l.match(
+          /^(?:(?:job\s*(?:number|no\.?|nr\.?|#)?|nr\.?|no\.?)\s*[:#-]?\s*)?(\d{3,6})\.?$/i
+        );
+        if (m) return `Job No: ${m[1]}`;
+      }
+      return l.replace(/\.+$/, '').trim();
+    });
+    return [line1, ...rest].filter(Boolean).join('\n').slice(0, 180);
+  }
+
+  const single = lines[0] ?? trimmed;
+  const inlineJobMatch = single.match(
+    /^(.+?)[,\s;-]+(?:job\s*(?:number|no\.?|nr\.?|#)?|nr\.?|no\.?)\s*[:#-]?\s*(\d{3,6})\.?$/i
+  );
+  if (inlineJobMatch) {
+    const line1 = normalizeStoreCasing(inlineJobMatch[1]);
+    return `${line1}\nJob No: ${inlineJobMatch[2]}`.slice(0, 180);
+  }
+
+  const bareDigitsMatch = single.match(/^([a-zA-Z][a-zA-Z\s.'/-]+?)[,\s-]+#?(\d{4})\.?$/);
+  if (bareDigitsMatch) {
+    const line1 = normalizeStoreCasing(bareDigitsMatch[1]);
+    return `${line1}\nJob No: ${bareDigitsMatch[2]}`.slice(0, 180);
+  }
+
+  return normalizeStoreCasing(single).slice(0, 180);
+}
 
 function normalisePresetList(raw: unknown, maxLen: number): string[] {
   if (!Array.isArray(raw)) return [];

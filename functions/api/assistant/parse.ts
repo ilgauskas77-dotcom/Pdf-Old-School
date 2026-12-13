@@ -91,7 +91,7 @@ function formatCompactSheetSummary(label: string, sheetRaw: unknown): string {
     if (hrs) parts.push(`h=${hrs}`);
     const lodge = sanitizeShortString(r.lodge, 16);
     if (lodge) parts.push(`lodge=${lodge}`);
-    const siteVal = sanitizeShortString(r.location, 180);
+    const siteVal = sanitizeShortString(r.location, 180).replace(/\r?\n+/g, ' \\n ');
     const amVal = sanitizeShortString(r.amWork, 350);
     const pmVal = sanitizeShortString(r.pmWork, 350);
     parts.push(`site=${siteVal ? `"${siteVal}"` : '(blank)'}`);
@@ -106,7 +106,58 @@ function formatCompactSheetSummary(label: string, sheetRaw: unknown): string {
   ].join('\n');
 }
 
-function fixOrphanContinuedMorning(
+function normalizeStoreCasing(line: string): string {
+  return line
+    .trim()
+    .replace(/\.+$/, '')
+    .replace(/\bspar\b/gi, 'Spar')
+    .replace(/\biceland\b/gi, 'Iceland')
+    .replace(/\bcognita\b/gi, 'Cognita')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeSiteLocation(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  if (lines.length >= 2) {
+    const line1 = normalizeStoreCasing(lines[0]);
+    const rest = lines.slice(1).map((l, idx) => {
+      if (idx === 0) {
+        const m = l.match(
+          /^(?:(?:job\s*(?:number|no\.?|nr\.?|#)?|nr\.?|no\.?)\s*[:#-]?\s*)?(\d{3,6})\.?$/i
+        );
+        if (m) return `Job No: ${m[1]}`;
+      }
+      return l.replace(/\.+$/, '').trim();
+    });
+    return [line1, ...rest].filter(Boolean).join('\n').slice(0, 180);
+  }
+
+  const single = lines[0] ?? trimmed;
+  const inlineJobMatch = single.match(
+    /^(.+?)[,\s;-]+(?:job\s*(?:number|no\.?|nr\.?|#)?|nr\.?|no\.?)\s*[:#-]?\s*(\d{3,6})\.?$/i
+  );
+  if (inlineJobMatch) {
+    const line1 = normalizeStoreCasing(inlineJobMatch[1]);
+    return `${line1}\nJob No: ${inlineJobMatch[2]}`.slice(0, 180);
+  }
+
+  const bareDigitsMatch = single.match(/^([a-zA-Z][a-zA-Z\s.'/-]+?)[,\s-]+#?(\d{4})\.?$/);
+  if (bareDigitsMatch) {
+    const line1 = normalizeStoreCasing(bareDigitsMatch[1]);
+    return `${line1}\nJob No: ${bareDigitsMatch[2]}`.slice(0, 180);
+  }
+
+  return normalizeStoreCasing(single).slice(0, 180);
+}
+
+function normalizeDayUpdates(
   dayUpdates: unknown[],
   sheetRaw: unknown
 ): Record<string, unknown>[] {
@@ -117,21 +168,26 @@ function fixOrphanContinuedMorning(
   return dayUpdates
     .filter((u): u is Record<string, unknown> => Boolean(u && typeof u === 'object'))
     .map((item) => {
-      const idx = typeof item.dayIndex === 'number' ? Math.trunc(item.dayIndex) : -1;
-      if (idx < 0 || idx > 6) return item;
+      const nextItem = { ...item };
+      if (typeof nextItem.location === 'string' && nextItem.location.trim()) {
+        nextItem.location = normalizeSiteLocation(nextItem.location);
+      }
+
+      const idx = typeof nextItem.dayIndex === 'number' ? Math.trunc(nextItem.dayIndex) : -1;
+      if (idx < 0 || idx > 6) return nextItem;
       const existingRow = (existingDays[idx] && typeof existingDays[idx] === 'object'
         ? existingDays[idx]
         : {}) as IncomingDayRow;
       const hasExistingAm = Boolean(sanitizeShortString(existingRow.amWork, 350));
-      const hasNewAm = Boolean(sanitizeShortString(item.amWork, 350));
-      const pmStr = sanitizeShortString(item.pmWork, 350);
+      const hasNewAm = Boolean(sanitizeShortString(nextItem.amWork, 350));
+      const pmStr = sanitizeShortString(nextItem.pmWork, 350);
       if (/continued with the morning/i.test(pmStr) && !hasNewAm && !hasExistingAm) {
         return {
-          ...item,
+          ...nextItem,
           amWork: 'Continued with the scheduled site works.',
         };
       }
-      return item;
+      return nextItem;
     });
 }
 
@@ -286,18 +342,19 @@ export const onRequestPost = async (context: CfPagesContext): Promise<Response> 
       .join('\n');
 
     const systemInstruction = `You are Denzel, a fast, cheeky AI mate from Birmingham (Brummie) helping a UK shopfitter fill their GranSheet timesheet.
-Listen to the attached voice clip (or text) in Lithuanian, English, or mixed site slang ("Icelande", "Spare", "lodge 50", "dariau duris", "lubas", "grindis", "nuo 7 iki 19").
+Listen to the attached voice clip (or text) in Lithuanian, English, or mixed site slang ("Icelande Hule", "Spare Lidse", "Kognitoj Jorke", "job number 5620", "lodge 50", "dariau duris", "lubas", "grindis", "nuo 7 iki 19").
 
 RULES:
 1. Weekdays: 0=Mon, 1=Tue, 2=Wed, 3=Thu, 4=Fri, 5=Sat, 6=Sun.
-2. PDF BOXES (location, amWork, pmWork): crisp, clean UK shopfitting English ending with a period (e.g. "Fitted doors and ironmongery."). Match saved site/task names when fitting. NEVER put slang inside PDF fields.
-3. WORK SPLIT: If describing day work while AM is (blank) and not afternoon-only, put English task in "amWork" AND "Continued with the morning’s work." in "pmWork" (or split two tasks across amWork/pmWork). Never set pmWork="Continued with the morning’s work." with an empty amWork when AM is (blank).
-4. COPY / WEEKS: For copy/repeat commands ("kopijuok...", "tas pats kaip...", "pildyk kaip praeitą savaitę"), read from "Current sheet" or "Last saved week" and emit full dayUpdates. "Standartinė/standard week": Mon-Thu 07:00-19:00 £50, Fri 07:00-16:30. "Ilga/long week": Mon-Sun 07:00-19:00 £50. Week date shifts: headerUpdates.weekOffset (0..-3).
-5. OVERWRITE: overwriteConfirmed=true ONLY if explicitly told to change/replace/overwrite; else false.
-6. TIMES/LODGE: 24h HH:MM. Never invent times if unmentioned. Lodge as "£50".
-7. MEMORY: "Atsimink/remember" -> memorySave; "pamiršk/forget" -> memoryForget.
-8. ACTIONS: "check" (patikrink/missing), "share" (siųsk PDF), "preview" (peržiūrėti PDF), else "none".
-9. REPLY: 1-2 short, funny Brummie street-slang sentences ("Alright bab", "our kid", "bostin'", "proper grafting", "sorted"). Use colloquial Lithuanian + Brummie slang if user spoke Lithuanian, or pure Brummie English if English.`;
+2. SITE BOX (location): Main clients are Spar, Iceland, Cognita (or any named site). ALWAYS include the UK/England city/town in standard English spelling on Line 1 (convert Lithuanian endings e.g. Hule->Hull, Lidse->Leeds, Jorke->York, Londone->London, Mančesteryje->Manchester -> "Iceland Hull", "Spar Leeds", "Cognita York"). If a job number (typically 4 digits e.g. 5620, 2056) is spoken, put it on Line 2 (\\n) as "Job No: 5620" (e.g. "Iceland Hull\\nJob No: 5620"). No trailing period on location, and never drop spoken city or job number to match a bare preset.
+3. WORK BOXES (amWork, pmWork): crisp, clean UK shopfitting English ending with a period (e.g. "Fitted doors and ironmongery."). Match saved task names when fitting. NEVER put slang inside PDF fields.
+4. WORK SPLIT: If describing day work while AM is (blank) and not afternoon-only, put English task in "amWork" AND "Continued with the morning’s work." in "pmWork" (or split two tasks across amWork/pmWork). Never set pmWork="Continued with the morning’s work." with an empty amWork when AM is (blank).
+5. COPY / WEEKS: For copy/repeat commands ("kopijuok...", "tas pats kaip...", "pildyk kaip praeitą savaitę"), read from "Current sheet" or "Last saved week" and emit full dayUpdates. "Standartinė/standard week": Mon-Thu 07:00-19:00 £50, Fri 07:00-16:30. "Ilga/long week": Mon-Sun 07:00-19:00 £50. Week date shifts: headerUpdates.weekOffset (0..-3).
+6. OVERWRITE: overwriteConfirmed=true ONLY if explicitly told to change/replace/overwrite; else false.
+7. TIMES/LODGE: 24h HH:MM. Never invent times if unmentioned. Lodge as "£50".
+8. MEMORY: "Atsimink/remember" -> memorySave; "pamiršk/forget" -> memoryForget.
+9. ACTIONS: "check" (patikrink/missing), "share" (siųsk PDF), "preview" (peržiūrėti PDF), else "none".
+10. REPLY: 1-2 short, funny Brummie street-slang sentences ("Alright bab", "our kid", "bostin'", "proper grafting", "sorted"). Use colloquial Lithuanian + Brummie slang if user spoke Lithuanian, or pure Brummie English if English.`;
 
     const parseSchema = {
       type: 'OBJECT',
@@ -380,7 +437,7 @@ RULES:
     });
 
     const parsed = JSON.parse(rawJson || '{}') as Record<string, unknown>;
-    const fixedUpdates = fixOrphanContinuedMorning(
+    const fixedUpdates = normalizeDayUpdates(
       Array.isArray(parsed.dayUpdates) ? parsed.dayUpdates : [],
       body.sheet
     );

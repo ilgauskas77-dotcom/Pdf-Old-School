@@ -90,9 +90,9 @@ export const PaperAboutModal: React.FC<PaperAboutModalProps> = ({ open, onClose 
               </li>
               <li>
                 <strong>Denzel (AI Voice &amp; Type):</strong> Drag the floating{' '}
-                <strong>Denzel</strong> button anywhere on screen. Tap <strong>Denzel</strong> to
-                record, tap <strong>Stop record</strong> or the button again to apply, or{' '}
-                <strong>hold briefly</strong> without dragging to type silently. Tap{' '}
+                <strong>Denzel</strong> button anywhere on screen.{' '}
+                <strong>Hold Denzel</strong> while speaking and <strong>release</strong> to stop
+                the mic and apply, or <strong>tap briefly</strong> to open the typing bar. Tap{' '}
                 <strong>Fix &amp; Learn</strong> (or edit any field) to teach Denzel your names,
                 sites, and corrections permanently.
               </li>

@@ -719,7 +719,9 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const sortedResetTimerRef = useRef<number | null>(null);
   const toastDismissTimerRef = useRef<number | null>(null);
   const cooldownTimerRef = useRef<number | null>(null);
-  const typeHoldTimerRef = useRef<number | null>(null);
+  const voiceHoldTimerRef = useRef<number | null>(null);
+  const isHoldActiveRef = useRef(false);
+  const startingRecordingRef = useRef(false);
   const consecutiveFailCountRef = useRef(0);
   const lastRepeatBanterIdxRef = useRef(-1);
   const lastLockoutBanterIdxRef = useRef(-1);
@@ -756,6 +758,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     originX: number;
     originY: number;
     moved: boolean;
+    holdRecordingStarted: boolean;
   } | null>(null);
   const suppressNextClickRef = useRef(false);
 
@@ -811,10 +814,10 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     }
   };
 
-  const cancelTypeHoldTimer = () => {
-    if (typeHoldTimerRef.current !== null) {
-      window.clearTimeout(typeHoldTimerRef.current);
-      typeHoldTimerRef.current = null;
+  const cancelVoiceHoldTimer = () => {
+    if (voiceHoldTimerRef.current !== null) {
+      window.clearTimeout(voiceHoldTimerRef.current);
+      voiceHoldTimerRef.current = null;
     }
   };
 
@@ -917,7 +920,8 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
 
   useEffect(() => {
     if (!visible) {
-      cancelTypeHoldTimer();
+      cancelVoiceHoldTimer();
+      isHoldActiveRef.current = false;
       setTypePromptOpen(false);
       if (phaseRef.current === 'recording') {
         cancelActiveRecording();
@@ -927,7 +931,8 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
 
   useEffect(() => {
     return () => {
-      cancelTypeHoldTimer();
+      cancelVoiceHoldTimer();
+      isHoldActiveRef.current = false;
       stopMediaTracks();
       clearTimers();
       if (cooldownTimerRef.current !== null) {
@@ -1370,9 +1375,16 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   };
 
   const startRecording = async () => {
-    if (orbPhase === 'recording' || orbPhase === 'grafting') return;
+    if (
+      phaseRef.current === 'recording' ||
+      phaseRef.current === 'grafting' ||
+      startingRecordingRef.current
+    ) {
+      return;
+    }
     setTypePromptOpen(false);
     if (cooldownSecondsRef.current > 0) {
+      isHoldActiveRef.current = false;
       hapticTap(25);
       showToast({
         id: Date.now(),
@@ -1392,11 +1404,12 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     setResultToast(null);
 
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      isHoldActiveRef.current = false;
       setOrbPhase('idle');
       showToast({
         id: Date.now(),
         title: 'Mic not supported',
-        reply: 'This browser does not support voice recording. Hold Denzel to type instead.',
+        reply: 'This browser does not support voice recording. Tap Denzel to type instead.',
         changes: [],
         conflicts: [],
         conflictStatus: 'kept',
@@ -1407,8 +1420,17 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       return;
     }
 
+    startingRecordingRef.current = true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      startingRecordingRef.current = false;
+
+      if (!isHoldActiveRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        setOrbPhase('idle');
+        return;
+      }
+
       const mimeType = pickSupportedAudioMimeType();
       const options: MediaRecorderOptions = { audioBitsPerSecond: 16000 };
       if (mimeType) options.mimeType = mimeType;
@@ -1446,7 +1468,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       recorder.start(250);
       setOrbPhase('recording');
       setRecordSeconds(0);
-      hapticTap(12);
+      hapticTap(14);
       startLiveAudioVisualizer(stream);
 
       recordTimerRef.current = window.setInterval(() => {
@@ -1459,12 +1481,14 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         });
       }, 1000);
     } catch {
+      startingRecordingRef.current = false;
+      isHoldActiveRef.current = false;
       stopMediaTracks();
       setOrbPhase('idle');
       showToast({
         id: Date.now(),
         title: 'Need mic permission',
-        reply: 'Tap Allow to turn on your microphone, or hold Denzel briefly to type instead.',
+        reply: 'Tap Allow to turn on your microphone, or tap Denzel briefly to type instead.',
         changes: [],
         conflicts: [],
         conflictStatus: 'kept',
@@ -1511,7 +1535,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       showToast({
         id: Date.now(),
         title: 'Clip too short',
-        reply: 'Did not catch a peep, bab — tap Denzel and speak for at least 1 second.',
+        reply: 'Did not catch a peep, bab — hold Denzel while speaking, then release.',
         changes: [],
         conflicts: [],
         conflictStatus: 'kept',
@@ -1560,7 +1584,8 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
 
   const handleOrbTap = () => {
     if (orbPhase === 'idle' || orbPhase === 'sorted') {
-      void startRecording();
+      hapticTap(10);
+      openQuietTypePrompt();
       return;
     }
     if (orbPhase === 'recording') {
@@ -1613,7 +1638,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
 
   return (
     <>
-      {/* Quick Stop record button while recording (same action as tapping the mic orb) */}
+      {/* Release hint / fallback Stop button while holding mic to dictate */}
       {orbPhase === 'recording' && (
         <div
           style={{
@@ -1627,13 +1652,14 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           <button
             type="button"
             onClick={() => {
+              isHoldActiveRef.current = false;
               void handleStopRecordingAndRun();
             }}
-            aria-label="Stop recording and run"
+            aria-label="Release to send voice command"
             className="min-h-[40px] px-3 rounded-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-extrabold shadow-xl inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer active:scale-95 transition-transform"
           >
             <Square className="w-3 h-3 fill-rose-600 text-rose-600 dark:fill-rose-400 dark:text-rose-400 shrink-0" />
-            <span>Stop record</span>
+            <span>Release to send</span>
           </button>
         </div>
       )}
@@ -2023,23 +2049,24 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         </form>
       )}
 
-      {/* Draggable Multifunctional Denzel Orb (Tap: Voice · Hold: Quiet Type · Drag: Move) */}
+      {/* Draggable Multifunctional Denzel Orb (Tap: Type · Hold & release: Push-to-talk Voice · Drag: Move) */}
       <button
         type="button"
-        title="Tap to speak · Hold briefly to type · Drag to move"
+        title="Tap to type · Hold to speak (release to send) · Drag to move"
         aria-label={
           orbPhase === 'recording'
-            ? 'Stop recording and run'
+            ? 'Release to stop recording and analyze'
             : orbPhase === 'grafting'
               ? 'Stop Denzel'
               : orbPhase === 'sorted'
-                ? 'Denzel sorted'
-                : 'Denzel AI'
+                ? 'Denzel sorted — hold to speak or tap to type'
+                : 'Hold to speak or tap to type'
         }
         onPointerDown={(e) => {
           if (e.pointerType === 'mouse' && e.button !== 0) return;
           suppressNextClickRef.current = false;
-          cancelTypeHoldTimer();
+          cancelVoiceHoldTimer();
+          isHoldActiveRef.current = false;
           dragRef.current = {
             pointerId: e.pointerId,
             startX: e.clientX,
@@ -2047,17 +2074,19 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             originX: posRef.current.x,
             originY: posRef.current.y,
             moved: false,
+            holdRecordingStarted: false,
           };
           setDragging(true);
           if (phaseRef.current === 'idle' || phaseRef.current === 'sorted') {
-            typeHoldTimerRef.current = window.setTimeout(() => {
-              typeHoldTimerRef.current = null;
+            voiceHoldTimerRef.current = window.setTimeout(() => {
+              voiceHoldTimerRef.current = null;
               if (dragRef.current && !dragRef.current.moved) {
+                dragRef.current.holdRecordingStarted = true;
+                isHoldActiveRef.current = true;
                 suppressNextClickRef.current = true;
-                hapticTap(16);
-                openQuietTypePrompt();
+                void startRecording();
               }
-            }, 460);
+            }, 230);
           }
           try {
             e.currentTarget.setPointerCapture(e.pointerId);
@@ -2068,18 +2097,20 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         onPointerMove={(e) => {
           const d = dragRef.current;
           if (!d || d.pointerId !== e.pointerId) return;
+          if (d.holdRecordingStarted) return;
           const dx = e.clientX - d.startX;
           const dy = e.clientY - d.startY;
           if (!d.moved && Math.hypot(dx, dy) > 8) {
             d.moved = true;
-            cancelTypeHoldTimer();
+            cancelVoiceHoldTimer();
           }
           if (d.moved) {
             setPos(clampOrbPosition({ x: d.originX + dx, y: d.originY + dy }));
           }
         }}
         onPointerUp={(e) => {
-          cancelTypeHoldTimer();
+          cancelVoiceHoldTimer();
+          isHoldActiveRef.current = false;
           const d = dragRef.current;
           dragRef.current = null;
           setDragging(false);
@@ -2091,6 +2122,13 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             // ignore
           }
           if (!d) return;
+          if (d.holdRecordingStarted) {
+            suppressNextClickRef.current = true;
+            if (phaseRef.current === 'recording' || mediaRecorderRef.current) {
+              void handleStopRecordingAndRun();
+            }
+            return;
+          }
           if (d.moved) {
             suppressNextClickRef.current = true;
             hasCustomPosRef.current = true;
@@ -2102,9 +2140,14 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           }
         }}
         onPointerCancel={() => {
-          cancelTypeHoldTimer();
+          cancelVoiceHoldTimer();
+          isHoldActiveRef.current = false;
+          const wasHolding = Boolean(dragRef.current?.holdRecordingStarted);
           dragRef.current = null;
           setDragging(false);
+          if (wasHolding && (phaseRef.current === 'recording' || mediaRecorderRef.current)) {
+            void handleStopRecordingAndRun();
+          }
         }}
         onClick={() => {
           if (suppressNextClickRef.current) {

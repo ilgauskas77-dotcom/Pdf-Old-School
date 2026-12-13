@@ -423,7 +423,7 @@ function planAssistantUpdates(
     if (typeof upd.pmWork === 'string' && upd.pmWork.trim()) {
       const val = upd.pmWork.trim().slice(0, 350);
       const isContinuedMorning = /continued with the morning/i.test(val);
-      if (!isContinuedMorning || (!amWasDeferredToConflict && row.amWork.trim())) {
+      if (!isContinuedMorning || !amWasDeferredToConflict) {
         tryApplyField('pmWork', val, `${dayLabel} PM: ${val}`);
       }
     }

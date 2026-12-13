@@ -35,7 +35,7 @@ const TOP_SAFE = 58;
 const FALLBACK_BOTTOM_SAFE = 122;
 const EDGE_MARGIN = 18;
 
-type OrbPhase = 'idle' | 'recording' | 'grafting' | 'sorted' | 'repeat';
+type OrbPhase = 'idle' | 'recording' | 'grafting' | 'sorted';
 
 interface OrbPosition {
   x: number;
@@ -239,6 +239,8 @@ interface ResultToastState {
   canUndo: boolean;
   canRetry?: boolean;
   isError?: boolean;
+  isRepeat?: boolean;
+  isLockout?: boolean;
 }
 
 export interface PaperDenzelAssistantProps {
@@ -592,6 +594,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const [dragging, setDragging] = useState(false);
   const [orbPhase, setOrbPhase] = useState<OrbPhase>('idle');
   const [recordSeconds, setRecordSeconds] = useState(0);
+  const [cooldownSeconds, setCooldownSeconds] = useState(0);
   const [resultToast, setResultToast] = useState<ResultToastState | null>(null);
   const [memory, setMemory] = useState<string[]>(() => loadDenzelMemory());
 
@@ -601,6 +604,10 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const recordTimerRef = useRef<number | null>(null);
   const sortedResetTimerRef = useRef<number | null>(null);
   const toastDismissTimerRef = useRef<number | null>(null);
+  const cooldownTimerRef = useRef<number | null>(null);
+  const consecutiveFailCountRef = useRef(0);
+  const cooldownSecondsRef = useRef(0);
+  cooldownSecondsRef.current = cooldownSeconds;
   const abortControllerRef = useRef<AbortController | null>(null);
   const abortReasonRef = useRef<'user' | 'timeout' | null>(null);
   const pendingRetryAudioRef = useRef<{ base64: string; mimeType: string } | null>(null);
@@ -722,6 +729,10 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     return () => {
       stopMediaTracks();
       clearTimers();
+      if (cooldownTimerRef.current !== null) {
+        window.clearInterval(cooldownTimerRef.current);
+        cooldownTimerRef.current = null;
+      }
       if (abortControllerRef.current) {
         abortReasonRef.current = 'user';
         abortControllerRef.current.abort();
@@ -729,6 +740,27 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       }
     };
   }, []);
+
+  const startDrinkCooldown = (seconds = 10) => {
+    if (cooldownTimerRef.current !== null) {
+      window.clearInterval(cooldownTimerRef.current);
+      cooldownTimerRef.current = null;
+    }
+    setCooldownSeconds(seconds);
+    cooldownTimerRef.current = window.setInterval(() => {
+      setCooldownSeconds((prev) => {
+        if (prev <= 1) {
+          if (cooldownTimerRef.current !== null) {
+            window.clearInterval(cooldownTimerRef.current);
+            cooldownTimerRef.current = null;
+          }
+          consecutiveFailCountRef.current = 0;
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+  };
 
   useEffect(() => {
     if (!resultToast) return;
@@ -876,6 +908,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       const wasUnderstood = data.understood !== false && hasAnyIntent;
 
       if (conflicts.length > 0) {
+        consecutiveFailCountRef.current = 0;
         setOrbPhase('idle');
         showToast({
           id: Date.now(),
@@ -888,12 +921,38 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           canUndo: changed,
         });
       } else if (!wasUnderstood) {
-        setResultToast(null);
-        setOrbPhase('repeat');
-        sortedResetTimerRef.current = window.setTimeout(() => {
-          setOrbPhase((cur) => (cur === 'repeat' ? 'idle' : cur));
-        }, 2200);
+        consecutiveFailCountRef.current += 1;
+        setOrbPhase('idle');
+        if (consecutiveFailCountRef.current >= 3) {
+          startDrinkCooldown(10);
+          hapticTap(35);
+          showToast({
+            id: Date.now(),
+            title: 'Denzel warning · Apsauga įjungta',
+            reply: "You're doing my head in! I need to take a drink first and repeat again later.",
+            changes: [],
+            conflicts: [],
+            conflictStatus: 'kept',
+            action: 'none',
+            canUndo: false,
+            isError: true,
+            isLockout: true,
+          });
+        } else {
+          showToast({
+            id: Date.now(),
+            title: 'Denzel',
+            reply: 'Sorry, bab, repeat please',
+            changes: [],
+            conflicts: [],
+            conflictStatus: 'kept',
+            action: 'none',
+            canUndo: false,
+            isRepeat: true,
+          });
+        }
       } else {
+        consecutiveFailCountRef.current = 0;
         setResultToast(null);
         setOrbPhase('sorted');
         sortedResetTimerRef.current = window.setTimeout(() => {
@@ -955,6 +1014,22 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
 
   const startRecording = async () => {
     if (orbPhase === 'recording' || orbPhase === 'grafting') return;
+    if (cooldownSecondsRef.current > 0) {
+      hapticTap(25);
+      showToast({
+        id: Date.now(),
+        title: 'Denzel warning · Apsauga įjungta',
+        reply: "You're doing my head in! I need to take a drink first and repeat again later.",
+        changes: [],
+        conflicts: [],
+        conflictStatus: 'kept',
+        action: 'none',
+        canUndo: false,
+        isError: true,
+        isLockout: true,
+      });
+      return;
+    }
     clearTimers();
     setResultToast(null);
 
@@ -1097,7 +1172,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   };
 
   const handleOrbTap = () => {
-    if (orbPhase === 'idle' || orbPhase === 'sorted' || orbPhase === 'repeat') {
+    if (orbPhase === 'idle' || orbPhase === 'sorted') {
       void startRecording();
       return;
     }
@@ -1142,7 +1217,12 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   if (!visible) return null;
 
   const vw = typeof window !== 'undefined' ? window.innerWidth : 360;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 760;
   const openOnLeft = pos.x + ORB_SIZE / 2 > vw / 2;
+  const toastPositionStyle: React.CSSProperties =
+    pos.y > 190
+      ? { bottom: `${Math.max(128, vh - pos.y + 12)}px` }
+      : { top: `${pos.y + ORB_SIZE + 12}px` };
 
   return (
     <>
@@ -1194,13 +1274,24 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         </div>
       )}
 
-      {/* Floating Conflict / Error Card (only for conflicts, errors or offline retry) */}
+      {/* Floating Repeat / Warning / Conflict / Error Card */}
       {resultToast && orbPhase !== 'recording' && orbPhase !== 'grafting' && (
-        <div className="fixed inset-x-3 sm:left-auto sm:right-4 sm:w-[360px] bottom-[calc(96px+env(safe-area-inset-bottom,0px))] z-40 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-3 space-y-2">
+        <div
+          style={toastPositionStyle}
+          className={`fixed inset-x-3 sm:left-auto sm:right-4 sm:w-[340px] z-40 rounded-2xl shadow-2xl p-3 space-y-2 border ${
+            resultToast.isLockout
+              ? 'bg-rose-50 dark:bg-rose-950/95 border-rose-500 dark:border-rose-600'
+              : resultToast.isRepeat
+                ? 'bg-white dark:bg-slate-900 border-amber-300 dark:border-amber-700/80'
+                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700'
+          }`}
+        >
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-1.5 min-w-0">
               {resultToast.isError ? (
                 <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+              ) : resultToast.isRepeat ? (
+                <RotateCcw className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
               ) : resultToast.conflicts.length > 0 && resultToast.conflictStatus === 'pending' ? (
                 <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
               ) : (
@@ -1210,7 +1301,8 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                 className={`text-xs font-extrabold truncate ${
                   resultToast.isError
                     ? 'text-rose-700 dark:text-rose-300'
-                    : resultToast.conflicts.length > 0 && resultToast.conflictStatus === 'pending'
+                    : resultToast.isRepeat ||
+                        (resultToast.conflicts.length > 0 && resultToast.conflictStatus === 'pending')
                       ? 'text-amber-700 dark:text-amber-300'
                       : 'text-emerald-700 dark:text-emerald-300'
                 }`}
@@ -1222,15 +1314,29 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
               type="button"
               onClick={() => setResultToast(null)}
               aria-label="Uždaryti"
-              className="min-h-[28px] min-w-[28px] rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+              className="min-h-[30px] min-w-[30px] -mt-1 -mr-1 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-800 dark:text-slate-300 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-4 h-4" />
             </button>
           </div>
 
-          <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 leading-snug">
+          <p
+            className={`${
+              resultToast.isLockout
+                ? 'text-[13px] font-extrabold text-rose-900 dark:text-rose-100'
+                : resultToast.isRepeat
+                  ? 'text-sm font-bold text-slate-800 dark:text-slate-100'
+                  : 'text-xs font-semibold text-slate-800 dark:text-slate-100'
+            } leading-snug`}
+          >
             {resultToast.reply}
           </p>
+
+          {resultToast.isLockout && cooldownSeconds > 0 && (
+            <p className="text-[11px] font-bold text-rose-700 dark:text-rose-300">
+              Bandyti iš naujo galėsite po {cooldownSeconds}s.
+            </p>
+          )}
 
           {resultToast.changes.length > 0 && (
             <div className="pt-1 border-t border-slate-200/80 dark:border-slate-800 space-y-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 max-h-28 overflow-y-auto">
@@ -1359,9 +1465,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
               ? 'Sustabdyti Denzel'
               : orbPhase === 'sorted'
                 ? 'Denzel sorted'
-                : orbPhase === 'repeat'
-                  ? 'Repeat please'
-                  : 'Denzel AI'
+                : 'Denzel AI'
         }
         onPointerDown={(e) => {
           if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -1437,10 +1541,10 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         className={`fixed top-0 left-0 z-40 rounded-full border-2 flex flex-col items-center justify-center touch-none select-none cursor-grab active:cursor-grabbing ${
           orbPhase === 'recording'
             ? 'bg-rose-600 text-white border-rose-200 ring-4 ring-rose-500/40'
-            : orbPhase === 'sorted'
-              ? 'bg-emerald-600 text-white border-white/95 ring-4 ring-emerald-400/35'
-              : orbPhase === 'repeat'
-                ? 'bg-amber-500 text-slate-950 border-white/95 ring-4 ring-amber-400/45'
+            : cooldownSeconds > 0
+              ? 'bg-rose-700 text-white border-rose-200 ring-4 ring-rose-500/45'
+              : orbPhase === 'sorted'
+                ? 'bg-emerald-600 text-white border-white/95 ring-4 ring-emerald-400/35'
                 : orbPhase === 'grafting'
                   ? 'bg-[#162d4b] text-white border-rose-300/90 ring-4 ring-rose-500/35'
                   : 'bg-[#162d4b] hover:bg-[#1e3d66] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 border-white/90 dark:border-slate-900'
@@ -1456,12 +1560,12 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                 <span key={`wb-${idx}`} className={`w-[3px] rounded-full bg-white ${cls}`} />
               ))}
             </div>
+          ) : cooldownSeconds > 0 ? (
+            <AlertTriangle className="w-[18px] h-[18px]" />
           ) : orbPhase === 'grafting' ? (
             <Square className="w-[16px] h-[16px] fill-rose-400 text-rose-400" />
           ) : orbPhase === 'sorted' ? (
             <Check className="w-[21px] h-[21px] stroke-[2.75]" />
-          ) : orbPhase === 'repeat' ? (
-            <RotateCcw className="w-[18px] h-[18px] stroke-[2.5]" />
           ) : (
             <Mic className="w-[18px] h-[18px]" />
           )}
@@ -1469,12 +1573,12 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         <span className="h-[12px] w-full flex items-center justify-center text-[9px] font-extrabold tabular-nums leading-none tracking-tight mt-0.5 pointer-events-none shrink-0">
           {orbPhase === 'recording'
             ? formatTimer(recordSeconds)
-            : orbPhase === 'grafting'
-              ? 'Stop'
-              : orbPhase === 'sorted'
-                ? 'Sorted'
-                : orbPhase === 'repeat'
-                  ? 'Repeat'
+            : cooldownSeconds > 0
+              ? `${cooldownSeconds}s`
+              : orbPhase === 'grafting'
+                ? 'Stop'
+                : orbPhase === 'sorted'
+                  ? 'Sorted'
                   : 'Denzel'}
         </span>
       </button>

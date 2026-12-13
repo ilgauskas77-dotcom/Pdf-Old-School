@@ -243,12 +243,31 @@ function cleanHeaderPersonName(raw: unknown, prefixPattern: RegExp): string | un
   return cleaned || undefined;
 }
 
+function normalizeWeekCommencingInput(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw.trim().slice(0, 40);
+  if (!cleaned) return undefined;
+  const lower = cleaned.toLowerCase();
+  if (
+    lower === 'none' ||
+    lower === 'null' ||
+    lower === 'undefined' ||
+    lower === 'n/a' ||
+    lower === '(empty)' ||
+    lower === '(blank)'
+  ) {
+    return undefined;
+  }
+  return cleaned;
+}
+
 function normalizeHeaderUpdates(
   rawHeader: unknown
-): { employee?: string; foreman?: string; weekOffset?: number } | undefined {
+): { employee?: string; foreman?: string; weekOffset?: number; weekCommencing?: string } | undefined {
   if (!rawHeader || typeof rawHeader !== 'object') return undefined;
   const obj = rawHeader as Record<string, unknown>;
-  const out: { employee?: string; foreman?: string; weekOffset?: number } = {};
+  const out: { employee?: string; foreman?: string; weekOffset?: number; weekCommencing?: string } =
+    {};
 
   const employee = cleanHeaderPersonName(
     obj.employee,
@@ -265,10 +284,15 @@ function normalizeHeaderUpdates(
   if (
     typeof obj.weekOffset === 'number' &&
     Number.isInteger(obj.weekOffset) &&
-    obj.weekOffset >= -3 &&
-    obj.weekOffset <= 0
+    obj.weekOffset >= -12 &&
+    obj.weekOffset <= 2
   ) {
     out.weekOffset = obj.weekOffset;
+  }
+
+  const wc = normalizeWeekCommencingInput(obj.weekCommencing);
+  if (wc && out.weekOffset === undefined) {
+    out.weekCommencing = wc;
   }
 
   return Object.keys(out).length > 0 ? out : undefined;
@@ -412,10 +436,23 @@ export const onRequestPost = async (context: CfPagesContext): Promise<Response> 
         ? formatCompactSheetSummary('Last saved week', body.lastSavedWeek)
         : '';
 
+    const mondayDatesObj =
+      body.mondayDates && typeof body.mondayDates === 'object'
+        ? (body.mondayDates as Record<string, unknown>)
+        : null;
+    const mondaySummary = mondayDatesObj
+      ? `Mondays: ${Object.entries(mondayDatesObj)
+          .filter(([, v]) => typeof v === 'string' && v.trim())
+          .slice(0, 6)
+          .map(([k, v]) => `${k}=${sanitizeShortString(v, 32)}`)
+          .join(', ')}`
+      : '';
+
     const contextText = [
       formatCompactSheetSummary('Current sheet', body.sheet),
       lastWeekSummary,
       statusSummary,
+      mondaySummary,
       sitePresets.length ? `Sites: ${sitePresets.join(' | ')}` : '',
       workPresets.length ? `Tasks: ${workPresets.join(' | ')}` : '',
       memoryNotes.length ? `Memory: ${memoryNotes.join(' | ')}` : '',
@@ -425,14 +462,21 @@ export const onRequestPost = async (context: CfPagesContext): Promise<Response> 
       .join('\n');
 
     const systemInstruction = `You are Denzel, a fast, cheeky AI mate from Birmingham (Brummie) helping a UK shopfitter fill their GranSheet timesheet.
-Listen to the attached voice clip (or text) in Lithuanian, English, or mixed site slang ("Icelande Hule", "Spare Lidse", "Kognitoj Jorke", "job number 5620", "lodge 50", "gafė Tomas", "boss Dave", "my name Lukas", "dariau duris", "lubas", "grindis", "nuo 7 iki 19").
+Listen to the attached voice clip (or text) in Lithuanian, English, or mixed site slang ("Icelande Hule", "Spare Lidse", "Kognitoj Jorke", "job number 5620", "lodge 50", "gafė Tomas", "boss Dave", "my name Lukas", "week commencing last Monday", "last week", "dariau duris", "lubas", "grindis", "nuo 7 iki 19").
 
 RULES:
 1. Weekdays: 0=Mon, 1=Tue, 2=Wed, 3=Thu, 4=Fri, 5=Sat, 6=Sun.
-2. HEADER NAMES (headerUpdates.foreman, headerUpdates.employee):
+2. HEADER NAMES & WEEK COMMENCING (headerUpdates):
    - FOREMAN NAME -> headerUpdates.foreman: Recognize ALL variants for the site boss/foreman: "foreman", "foreman name", "forman", "gaffer", "gaffe", "gafė", "gafe", "gaferis", "gafas", "boss", "boss name", "bosas", "boso vardas", "manager", "site manager", "menedžeris", "supervisor", "vadovas", "darbų vadovas", "brigadininkas", "masteris". Extract ONLY the person's capitalized name (e.g. "gafė Tomas" / "boss name is Dave" / "manager Mick" / "foreman John" -> headerUpdates.foreman="Tomas" / "Dave" / "Mick" / "John").
    - EMPLOYEE NAME -> headerUpdates.employee: Recognize ALL variants for the worker's own name: "employee", "employee name", "worker name", "my name", "my name is", "I am", "I'm", "mano vardas", "darbininko vardas", "darbuotojo vardas". Extract ONLY the person's capitalized name (e.g. "my name is Lukas" / "employee name Jonas" -> headerUpdates.employee="Lukas" / "Jonas").
-   - NEVER put person names or role titles ("gafė/boss/foreman/manager/employee") into site (location) or work boxes.
+   - WEEK COMMENCING (W/C header row — ALWAYS Mondays only!) -> headerUpdates.weekOffset OR headerUpdates.weekCommencing:
+     * "this week", "this Monday", "current week", "week commencing this week/Monday", "šią savaitę", "šis pirmadienis", or bare "week commencing" -> headerUpdates.weekOffset = 0.
+     * "last week", "last Monday", "previous week", "previous Monday", "week commencing last week", "week commencing last Monday", "change week commencing to last week", "praeita savaitė", "praeitas pirmadienis", "praėjusi savaitė" -> headerUpdates.weekOffset = -1 (ONLY changes the W/C Monday date unless they explicitly say "copy/kopijuok").
+     * "2 weeks ago", "two weeks ago", "two Mondays ago", "užpraeita savaitė", "prieš 2 savaites" -> headerUpdates.weekOffset = -2.
+     * "3 weeks ago", "three weeks ago", "prieš 3 savaites" -> headerUpdates.weekOffset = -3.
+     * "next week", "next Monday", "kitą savaitę", "kitas pirmadienis" -> headerUpdates.weekOffset = 1.
+     * Explicit calendar date ("week commencing 30 November", "W/C 7 December", "week commencing 23rd November") -> set headerUpdates.weekCommencing to ISO "YYYY-MM-DD" of that Monday (using the current year from Mondays context if year wasn't spoken).
+   - NEVER put person names, role titles ("gafė/boss/foreman/manager/employee"), or "week commencing / last week / last Monday" into site (location) or work boxes!
 3. SITE BOX (location): Main clients are Spar, Iceland, Cognita (or any named site). ALWAYS include the UK/England city/town in standard English spelling on Line 1 (convert Lithuanian endings e.g. Hule->Hull, Lidse->Leeds, Jorke->York, Londone->London, Mančesteryje->Manchester -> "Iceland Hull", "Spar Leeds", "Cognita York"). If a job number (typically 4 digits e.g. 5620, 2056) is spoken, put it on Line 2 (\\n) as "Job No: 5620" (e.g. "Iceland Hull\\nJob No: 5620"). No trailing period on location, and never drop spoken city or job number to match a bare preset.
 4. MATCH WORKED DAYS: When filling site (location) or work across "the week / all days / visom dienom", inspect "Current sheet"! Fill ONLY the days that already have times/hours filled (e.g. if 5 days Mon-Fri 0..4 have times and Sat-Sun 5..6 are blank, fill ONLY 0..4; if 3 days have times, fill those 3 days; if 7 days have times, fill all 7; if 0 days have times yet, default week-wide site to Mon-Fri 0..4). NEVER add site onto blank Sat (5) or Sun (6) unless Sat/Sun have times on the sheet or the user explicitly asks for Sat/Sun/"7 days"/"long week".
 5. WORK BOXES (amWork, pmWork): crisp, clean UK shopfitting English ending with a period (e.g. "Fitted doors and ironmongery."). Match saved task names when fitting. NEVER put slang inside PDF fields.
@@ -442,7 +486,6 @@ RULES:
 7. WEEK TEMPLATES (TIMES & LODGE ONLY — NEVER invent or fill amWork, pmWork, or location unless explicitly spoken in this command!):
    - "Standartinė / 5 dienų / standard week" (dayIndex 0..4): Mon-Thu (0..3) start="07:00", finish="19:00", hours="11h", lodge="£50"; Fri (4) start="07:00", finish="16:30", hours="8.5h", lodge="" (NO lodge on Friday; Sat-Sun off). Leave location, amWork, pmWork omitted unless explicitly spoken.
    - "Ilga / 7 dienų / long week" (dayIndex 0..6): Mon-Sun (0..6) start="07:00", finish="19:00", hours="11h", lodge="£50" on all 7 days (77h & £350 total). Leave location, amWork, pmWork omitted unless explicitly spoken.
-   - Week date shifts: headerUpdates.weekOffset (0..-3).
 8. COPY / NO GUESSING: For copy/repeat commands ("kopijuok...", "tas pats kaip...", "pildyk kaip praeitą savaitę"), read from "Current sheet" or "Last saved week" and copy those days. Otherwise NEVER invent times, lodge, site, amWork, or pmWork if unmentioned.
 9. OVERWRITE: overwriteConfirmed=true ONLY if explicitly told to change/replace/overwrite; else false.
 10. TIMES/LODGE: 24h HH:MM. Lodge as "£50".
@@ -464,6 +507,7 @@ RULES:
             employee: { type: 'STRING' },
             foreman: { type: 'STRING' },
             weekOffset: { type: 'INTEGER' },
+            weekCommencing: { type: 'STRING' },
           },
         },
         dayUpdates: {

@@ -204,6 +204,7 @@ interface AssistantApiResponse {
     employee?: string;
     foreman?: string;
     weekOffset?: number;
+    weekCommencing?: string;
   };
   dayUpdates?: AssistantDayUpdate[];
   error?: string;
@@ -310,6 +311,42 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
+function snapToMondayLongDate(raw: string): string | null {
+  const cleaned = raw.trim();
+  if (!cleaned) return null;
+  let parsed: Date | null = null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(cleaned)) {
+    parsed = new Date(`${cleaned}T12:00:00`);
+  } else {
+    const slash = /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/.exec(cleaned);
+    if (slash) {
+      const yr = slash[3].length === 2 ? `20${slash[3]}` : slash[3];
+      parsed = new Date(`${yr}-${slash[2].padStart(2, '0')}-${slash[1].padStart(2, '0')}T12:00:00`);
+    } else {
+      const hasYear = /\b\d{4}\b/.test(cleaned);
+      const currentYear = new Date().getFullYear();
+      const candidateText = hasYear
+        ? cleaned.replace(/(\d+)(?:st|nd|rd|th)\b/gi, '$1')
+        : `${cleaned.replace(/(\d+)(?:st|nd|rd|th)\b/gi, '$1')} ${currentYear}`;
+      const d = new Date(candidateText);
+      if (!Number.isNaN(d.getTime())) {
+        parsed = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12, 0, 0, 0);
+        if (!hasYear) {
+          const diffDays = (parsed.getTime() - Date.now()) / 86400000;
+          if (diffDays > 180) parsed.setFullYear(currentYear - 1);
+          else if (diffDays < -180) parsed.setFullYear(currentYear + 1);
+        }
+      }
+    }
+  }
+  if (!parsed || Number.isNaN(parsed.getTime())) return null;
+  parsed.setDate(parsed.getDate() - ((parsed.getDay() + 6) % 7));
+  const iso = `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}-${String(
+    parsed.getDate()
+  ).padStart(2, '0')}`;
+  return formatLongDate(iso);
+}
+
 function planAssistantUpdates(
   current: PaperSheetData,
   data: AssistantApiResponse
@@ -342,13 +379,19 @@ function planAssistantUpdates(
     if (
       typeof header.weekOffset === 'number' &&
       Number.isInteger(header.weekOffset) &&
-      header.weekOffset >= -3 &&
-      header.weekOffset <= 0
+      header.weekOffset >= -12 &&
+      header.weekOffset <= 2
     ) {
       const formatted = formatLongDate(getMondayIso(header.weekOffset));
       if (formatted !== next.weekCommencing) {
         next.weekCommencing = formatted;
         changes.push(`Week: ${formatted}`);
+      }
+    } else if (typeof header.weekCommencing === 'string' && header.weekCommencing.trim()) {
+      const snappedMonday = snapToMondayLongDate(header.weekCommencing);
+      if (snappedMonday && snappedMonday !== next.weekCommencing) {
+        next.weekCommencing = snappedMonday;
+        changes.push(`Week: ${snappedMonday}`);
       }
     }
   }
@@ -752,6 +795,14 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       const workPresets = workCategories.flatMap((c) => c.items).slice(0, 45);
       const sitePresets = loadPaperSitePresets().slice(0, 35);
 
+      const mondayDates = {
+        thisWeek_0: formatLongDate(getMondayIso(0)),
+        lastWeek_minus1: formatLongDate(getMondayIso(-1)),
+        twoWeeksAgo_minus2: formatLongDate(getMondayIso(-2)),
+        threeWeeksAgo_minus3: formatLongDate(getMondayIso(-3)),
+        nextWeek_plus1: formatLongDate(getMondayIso(1)),
+      };
+
       const res = await fetch('/api/assistant/parse', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -762,6 +813,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           sheet: sheetRef.current,
           lastSavedWeek: lastSavedWeekRef.current ?? undefined,
           sheetStatus: sheetStatusRef.current,
+          mondayDates,
           sitePresets,
           workPresets,
           memory: memoryRef.current,
@@ -810,6 +862,8 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             data.headerUpdates.employee.trim().length > 0) ||
             (typeof data.headerUpdates.foreman === 'string' &&
               data.headerUpdates.foreman.trim().length > 0) ||
+            (typeof data.headerUpdates.weekCommencing === 'string' &&
+              data.headerUpdates.weekCommencing.trim().length > 0) ||
             typeof data.headerUpdates.weekOffset === 'number')
       );
       const hasAnyIntent =

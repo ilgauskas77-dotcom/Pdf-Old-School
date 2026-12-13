@@ -1714,7 +1714,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       stream.getTracks().forEach((track) => track.stop());
       micPermissionGrantedRef.current = true;
-      showHoldToSpeakHint();
+      clearHoldHint();
     } catch {
       micPermissionGrantedRef.current = false;
       clearHoldHint();

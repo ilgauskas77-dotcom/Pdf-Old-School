@@ -349,7 +349,10 @@ RULES:
 2. SITE BOX (location): Main clients are Spar, Iceland, Cognita (or any named site). ALWAYS include the UK/England city/town in standard English spelling on Line 1 (convert Lithuanian endings e.g. Hule->Hull, Lidse->Leeds, Jorke->York, Londone->London, Mančesteryje->Manchester -> "Iceland Hull", "Spar Leeds", "Cognita York"). If a job number (typically 4 digits e.g. 5620, 2056) is spoken, put it on Line 2 (\\n) as "Job No: 5620" (e.g. "Iceland Hull\\nJob No: 5620"). No trailing period on location, and never drop spoken city or job number to match a bare preset.
 3. WORK BOXES (amWork, pmWork): crisp, clean UK shopfitting English ending with a period (e.g. "Fitted doors and ironmongery."). Match saved task names when fitting. NEVER put slang inside PDF fields.
 4. WORK SPLIT: If describing day work while AM is (blank) and not afternoon-only, put English task in "amWork" AND "Continued with the morning’s work." in "pmWork" (or split two tasks across amWork/pmWork). Never set pmWork="Continued with the morning’s work." with an empty amWork when AM is (blank).
-5. COPY / WEEKS: For copy/repeat commands ("kopijuok...", "tas pats kaip...", "pildyk kaip praeitą savaitę"), read from "Current sheet" or "Last saved week" and emit full dayUpdates. "Standartinė/standard week": Mon-Thu 07:00-19:00 £50, Fri 07:00-16:30. "Ilga/long week": Mon-Sun 07:00-19:00 £50. Week date shifts: headerUpdates.weekOffset (0..-3).
+5. COPY / WEEKS: For copy/repeat commands ("kopijuok...", "tas pats kaip...", "pildyk kaip praeitą savaitę"), read from "Current sheet" or "Last saved week" and emit full dayUpdates.
+   - "Standartinė / 5 dienų / standard week" (5 days, dayIndex 0..4): Mon-Thu (0..3) start="07:00", finish="19:00", hours="11h", lodge="£50"; Fri (4) start="07:00", finish="16:30", hours="8.5h", lodge="" (NO lodge on Friday; Sat-Sun off).
+   - "Ilga / 7 dienų / long week" (all 7 days, dayIndex 0..6): Mon-Sun (0..6) start="07:00", finish="19:00", hours="11h", lodge="£50" on all 7 days (77h & £350 total).
+   - Week date shifts: headerUpdates.weekOffset (0..-3).
 6. OVERWRITE: overwriteConfirmed=true ONLY if explicitly told to change/replace/overwrite; else false.
 7. TIMES/LODGE: 24h HH:MM. Never invent times if unmentioned. Lodge as "£50".
 8. MEMORY: "Atsimink/remember" -> memorySave; "pamiršk/forget" -> memoryForget.

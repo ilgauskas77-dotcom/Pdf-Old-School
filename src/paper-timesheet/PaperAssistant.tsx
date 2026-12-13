@@ -30,19 +30,17 @@ import {
   formatLongDate,
   formatTimeOnBlur,
   getMondayIso,
-  loadDenzelApprovedExamples,
   loadDenzelChatHistory,
   loadDenzelCorrections,
   loadDenzelMemoryList,
+  loadDenzelWeeklyTemplates,
   loadPaperSitePresets,
   loadPaperWorkCategories,
   normalizeSiteLocation,
-  recordDenzelApprovedExample,
   recordDenzelCorrection,
-  removeDenzelApprovedExampleById,
   saveDenzelMemoryList,
 } from './storage';
-import type { PaperDayRow, PaperSavedWeek, PaperSheetData } from './types';
+import type { DenzelWeeklyTemplate, PaperDayRow, PaperSavedWeek, PaperSheetData } from './types';
 
 const ORB_POS_STORAGE_KEY = 'spv-paper-app-assistant-orb-v3';
 const ORB_SIZE = 58;
@@ -262,7 +260,7 @@ export interface PaperDenzelAssistantProps {
   undoCount: number;
   sheetStatus: SheetStatusSnapshot;
   onUpdateSheet: (next: PaperSheetData) => void;
-  onAiPatchedFields?: (patches: AiAppliedPatch[], approvedExampleId?: string) => void;
+  onAiPatchedFields?: (patches: AiAppliedPatch[]) => void;
   onUndo: () => void;
   onOpenCheck: () => void;
   onSharePdf: () => void;
@@ -617,6 +615,57 @@ const LOCKOUT_BANTER_POOL = [
   "Pack it in, mate, me ears are ringing like a Hilti drill on a Monday! Let me take a drink and repeat later!",
 ] as const;
 
+function selectRelevantWeeklyTemplates(
+  templates: DenzelWeeklyTemplate[],
+  promptText: string,
+  sheet: PaperSheetData
+): Array<{
+  name: string;
+  dayCount: number;
+  confirmedCount: number;
+  recurringWorks: string[];
+  days: Array<{ dayName: string; amWork: string; pmWork: string }>;
+}> {
+  if (!templates.length) return [];
+  const contextTokens = [
+    promptText,
+    ...sheet.days.flatMap((d) => [d.amWork, d.pmWork]),
+  ]
+    .join(' ')
+    .toLowerCase()
+    .split(/[^a-z0-9ąčęėįšųūž]+/i)
+    .filter((t) => t.length >= 3);
+  const tokenSet = new Set(contextTokens);
+
+  const scored = templates.map((tpl, idx) => {
+    let score = Math.min(5, tpl.confirmedCount ?? 1);
+    const haystack = [
+      ...tpl.recurringWorks,
+      ...tpl.days.flatMap((d) => [d.amWork, d.pmWork]),
+    ]
+      .join(' ')
+      .toLowerCase();
+    for (const tok of tokenSet) {
+      if (haystack.includes(tok)) score += 3;
+    }
+    return { tpl, score, idx };
+  });
+
+  scored.sort((a, b) => b.score - a.score || b.idx - a.idx);
+
+  return scored.slice(0, 25).map(({ tpl }) => ({
+    name: tpl.name,
+    dayCount: tpl.dayCount,
+    confirmedCount: tpl.confirmedCount,
+    recurringWorks: tpl.recurringWorks.slice(0, 4),
+    days: tpl.days.map((d) => ({
+      dayName: d.dayName,
+      amWork: d.amWork,
+      pmWork: d.pmWork,
+    })),
+  }));
+}
+
 function pickVariedLine(pool: readonly string[], lastIdxRef: React.MutableRefObject<number>): string {
   if (pool.length <= 1) return pool[0] ?? '';
   let idx = Math.floor(Math.random() * pool.length);
@@ -684,8 +733,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     audioMimeType?: string;
     text?: string;
   } | null>(null);
-  const lastApprovedExampleRef = useRef<{ id: string; expiresAt: number } | null>(null);
-  const lastInputTextRef = useRef<string>('');
 
   const sheetRef = useRef(sheet);
   sheetRef.current = sheet;
@@ -999,7 +1046,11 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       const workPresets = workCategories.flatMap((c) => c.items).slice(0, 45);
       const sitePresets = loadPaperSitePresets().slice(0, 35);
       const corrections = loadDenzelCorrections();
-      const approvedExamples = loadDenzelApprovedExamples().slice(0, 20);
+      const weeklyTemplates = selectRelevantWeeklyTemplates(
+        loadDenzelWeeklyTemplates(),
+        payload.text || '',
+        sheetRef.current
+      );
       const recentTurns = loadDenzelChatHistory().slice(-6);
       const learnedPatterns = buildLearnedPatternsFromHistory(
         weeksHistoryRef.current ?? [],
@@ -1030,7 +1081,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           workPresets,
           memory: memoryRef.current,
           corrections,
-          approvedExamples,
+          weeklyTemplates,
           recentTurns,
           learnedPatterns,
         }),
@@ -1097,9 +1148,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         data.understood !== false && data.intentType === 'chat' && !hasAnyIntent;
       const wasUnderstood = data.understood !== false && (hasAnyIntent || isPureChat);
       const userLogText = transcriptText || payload.text?.trim() || '';
-      if (userLogText) {
-        lastInputTextRef.current = userLogText;
-      }
 
       if (wasUnderstood) {
         appendDenzelChatTurns([
@@ -1112,57 +1160,21 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           },
         ]);
 
-        if (
-          data.isCorrectionToLastTurn &&
-          lastApprovedExampleRef.current &&
-          Date.now() <= lastApprovedExampleRef.current.expiresAt
-        ) {
-          removeDenzelApprovedExampleById(lastApprovedExampleRef.current.id);
-          lastApprovedExampleRef.current = null;
-        }
-
         const learnWrong = data.correctionLearn?.wrongValue?.trim() || '';
         const learnRight = data.correctionLearn?.rightValue?.trim() || '';
-        if (learnWrong && learnRight) {
-          recordDenzelCorrection(
-            learnWrong,
-            learnRight,
-            data.correctionLearn?.fieldLabel?.trim() || 'Voice fix'
-          );
-        }
-      }
-
-      let recordedApprovedId: string | undefined;
-      if (
-        wasUnderstood &&
-        !isPureChat &&
-        conflicts.length === 0 &&
-        !sanityWarningText &&
-        (changes.length > 0 || memDiff.changed)
-      ) {
-        const patchKeys = aiPatches.map((p) =>
-          typeof p.dayIndex === 'number' ? `day:${p.dayIndex}:${p.field}` : p.field
+        const learnField = data.correctionLearn?.fieldLabel?.trim() || 'Work fix';
+        const isForbiddenCorrectionField = /\b(start|finish|hour|hrs|time|break|lodge|site|location|link|url|job\s*no)\b/i.test(
+          learnField
         );
-        const appliedSummary =
-          changes.slice(0, 5).join('; ') || (memDiff.changed ? 'Saved rule/memory' : '');
-        const approved = recordDenzelApprovedExample(
-          userLogText,
-          appliedSummary,
-          patchKeys
-        );
-        if (approved) {
-          recordedApprovedId = approved.id;
-          lastApprovedExampleRef.current = {
-            id: approved.id,
-            expiresAt: Date.now() + 5 * 60 * 1000,
-          };
+        if (learnWrong && learnRight && !isForbiddenCorrectionField) {
+          recordDenzelCorrection(learnWrong, learnRight, learnField);
         }
       }
 
       if (changed) {
         onUpdateSheet(nextSheet);
         if (aiPatches.length > 0) {
-          onAiPatchedFields?.(aiPatches, recordedApprovedId);
+          onAiPatchedFields?.(aiPatches);
         }
       }
 
@@ -1569,40 +1581,16 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const handleResolveConflict = (overwrite: boolean) => {
     if (!resultToast || resultToast.conflictStatus !== 'pending') return;
     if (overwrite) {
-      const { nextSheet, changes, changed, aiPatches } = applyConflictPatchesToSheet(
+      const { nextSheet, changed, aiPatches } = applyConflictPatchesToSheet(
         sheetRef.current,
         resultToast.conflicts
       );
-      let recordedApprovedId: string | undefined;
-      if (changed && changes.length > 0 && lastInputTextRef.current) {
-        const patchKeys = aiPatches.map((p) =>
-          typeof p.dayIndex === 'number' ? `day:${p.dayIndex}:${p.field}` : p.field
-        );
-        const approved = recordDenzelApprovedExample(
-          lastInputTextRef.current,
-          changes.slice(0, 5).join('; '),
-          patchKeys
-        );
-        if (approved) {
-          recordedApprovedId = approved.id;
-          lastApprovedExampleRef.current = {
-            id: approved.id,
-            expiresAt: Date.now() + 5 * 60 * 1000,
-          };
-        }
-      }
       if (changed) {
         onUpdateSheet(nextSheet);
         if (aiPatches.length > 0) {
-          onAiPatchedFields?.(aiPatches, recordedApprovedId);
+          onAiPatchedFields?.(aiPatches);
         }
       }
-    } else if (
-      lastApprovedExampleRef.current &&
-      Date.now() <= lastApprovedExampleRef.current.expiresAt
-    ) {
-      removeDenzelApprovedExampleById(lastApprovedExampleRef.current.id);
-      lastApprovedExampleRef.current = null;
     }
     clearTimers();
     setResultToast(null);

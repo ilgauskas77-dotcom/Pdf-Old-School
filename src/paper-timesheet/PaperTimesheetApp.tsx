@@ -44,8 +44,8 @@ import {
   loadPaperThemeMode,
   loadPaperViewMode,
   loadPaperWeeksHistory,
+  recordConfirmedWeeklyTemplate,
   recordDenzelCorrection,
-  removeDenzelApprovedExampleById,
   sanitizeHoursTyping,
   sanitizeLodgeTyping,
   sanitizeTimeTyping,
@@ -498,9 +498,8 @@ export const PaperTimesheetApp: React.FC = () => {
   const [learnedNotice, setLearnedNotice] = useState<string | null>(null);
   const learnedNoticeTimerRef = useRef<number | null>(null);
   const recentAiPatchesRef = useRef<
-    Map<string, { value: string; fieldLabel: string; expiresAt: number; exampleId?: string }>
+    Map<string, { value: string; fieldLabel: string; expiresAt: number }>
   >(new Map());
-  const lastAiSessionRef = useRef<{ exampleId: string; expiresAt: number } | null>(null);
   const activeEditingFieldRef = useRef<{
     patchKey: string;
     dayIndex?: number;
@@ -719,24 +718,25 @@ export const PaperTimesheetApp: React.FC = () => {
     }, 3000);
   }, []);
 
-  const recordAiPatchedFields = useCallback(
-    (patches: AiAppliedPatch[], approvedExampleId?: string) => {
-      const expiresAt = Date.now() + 5 * 60 * 1000;
-      if (approvedExampleId) {
-        lastAiSessionRef.current = { exampleId: approvedExampleId, expiresAt };
+  const recordAiPatchedFields = useCallback((patches: AiAppliedPatch[]) => {
+    const expiresAt = Date.now() + 5 * 60 * 1000;
+    for (const p of patches) {
+      if (
+        p.field !== 'amWork' &&
+        p.field !== 'pmWork' &&
+        p.field !== 'employee' &&
+        p.field !== 'foreman'
+      ) {
+        continue;
       }
-      for (const p of patches) {
-        const key = typeof p.dayIndex === 'number' ? `day:${p.dayIndex}:${p.field}` : p.field;
-        recentAiPatchesRef.current.set(key, {
-          value: p.value.trim(),
-          fieldLabel: p.fieldLabel,
-          expiresAt,
-          exampleId: approvedExampleId,
-        });
-      }
-    },
-    []
-  );
+      const key = typeof p.dayIndex === 'number' ? `day:${p.dayIndex}:${p.field}` : p.field;
+      recentAiPatchesRef.current.set(key, {
+        value: p.value.trim(),
+        fieldLabel: p.fieldLabel,
+        expiresAt,
+      });
+    }
+  }, []);
 
   const checkAutoCorrectionForPatchKey = useCallback(
     (patchKey: string, currentVal: string, fallbackLabel: string) => {
@@ -746,12 +746,6 @@ export const PaperTimesheetApp: React.FC = () => {
       if (Date.now() > entry.expiresAt) return;
       const cleanNew = currentVal.trim();
       if (cleanNew.toLowerCase() === entry.value.toLowerCase()) return;
-      if (entry.exampleId) {
-        removeDenzelApprovedExampleById(entry.exampleId);
-        if (lastAiSessionRef.current?.exampleId === entry.exampleId) {
-          lastAiSessionRef.current = null;
-        }
-      }
       if (!cleanNew) return;
       recordDenzelCorrection(entry.value, cleanNew, entry.fieldLabel || fallbackLabel);
       showLearnedNoticeToast(`Denzel learned: "${entry.value}" -> "${cleanNew}"`);
@@ -853,10 +847,6 @@ export const PaperTimesheetApp: React.FC = () => {
   const handleUndo = useCallback(() => {
     const stack = undoStackRef.current;
     if (!stack.length) return;
-    if (lastAiSessionRef.current && Date.now() <= lastAiSessionRef.current.expiresAt) {
-      removeDenzelApprovedExampleById(lastAiSessionRef.current.exampleId);
-      lastAiSessionRef.current = null;
-    }
     const prev = stack[stack.length - 1];
     undoStackRef.current = stack.slice(0, -1);
     redoStackRef.current = [...redoStackRef.current.slice(-49), clonePaperSheet(sheetRef.current)];
@@ -1020,16 +1010,7 @@ export const PaperTimesheetApp: React.FC = () => {
   const executeClearTarget = useCallback(
     (target: ClearCellTarget) => {
       const patchKey = `day:${target.dayIndex}:${target.field}`;
-      const aiEntry = recentAiPatchesRef.current.get(patchKey);
-      if (aiEntry) {
-        recentAiPatchesRef.current.delete(patchKey);
-        if (aiEntry.exampleId && Date.now() <= aiEntry.expiresAt) {
-          removeDenzelApprovedExampleById(aiEntry.exampleId);
-          if (lastAiSessionRef.current?.exampleId === aiEntry.exampleId) {
-            lastAiSessionRef.current = null;
-          }
-        }
-      }
+      recentAiPatchesRef.current.delete(patchKey);
       const current = sheetRef.current;
       const days = current.days.map((row, idx) => {
         if (idx !== target.dayIndex) return row;
@@ -1630,7 +1611,17 @@ export const PaperTimesheetApp: React.FC = () => {
         downloadPaperPdf(blob, filename);
         setActiveMenu(null);
       } else if (action === 'send') {
-        await sharePaperPdfOnDevice(blob, filename, sheetRef.current);
+        const shareResult = await sharePaperPdfOnDevice(blob, filename, sheetRef.current);
+        if (shareResult !== 'cancelled') {
+          const learnedTemplate = recordConfirmedWeeklyTemplate(exportSheet);
+          if (learnedTemplate) {
+            showLearnedNoticeToast(
+              learnedTemplate.isNew
+                ? `Denzel learned ${learnedTemplate.template.name}`
+                : `Denzel strengthened ${learnedTemplate.template.name}`
+            );
+          }
+        }
         setActiveMenu(null);
       } else if (action === 'print') {
         const printed = await printPaperPdf(blob);

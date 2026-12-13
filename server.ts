@@ -530,16 +530,46 @@ async function startServer() {
             .slice(-6)
         : [];
 
-      const approvedList = Array.isArray(body.approvedExamples)
-        ? body.approvedExamples
+      const weeklyTemplatesList = Array.isArray(body.weeklyTemplates)
+        ? body.weeklyTemplates
             .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
-            .map((a) => {
-              const inp = sanitizeShortString(a.inputText, 120);
-              const sum = sanitizeShortString(a.appliedSummary, 140);
-              return inp && sum ? `"${inp}" => ${sum}` : '';
+            .map((t) => {
+              const name = sanitizeShortString(t.name, 32) || 'Template';
+              const dayCount =
+                typeof t.dayCount === 'number' && Number.isFinite(t.dayCount)
+                  ? Math.trunc(t.dayCount)
+                  : 0;
+              const confirmedCount =
+                typeof t.confirmedCount === 'number' && t.confirmedCount > 1
+                  ? ` x${Math.trunc(t.confirmedCount)}`
+                  : '';
+              const recurring = Array.isArray(t.recurringWorks)
+                ? t.recurringWorks
+                    .filter((r): r is string => typeof r === 'string' && Boolean(r.trim()))
+                    .map((r) => r.trim().slice(0, 90))
+                    .slice(0, 4)
+                : [];
+              const daysRaw = Array.isArray(t.days) ? t.days : [];
+              const daysStr = daysRaw
+                .filter((d): d is Record<string, unknown> => Boolean(d && typeof d === 'object'))
+                .map((d) => {
+                  const dn = sanitizeShortString(d.dayName, 10) || 'Day';
+                  const am = sanitizeShortString(d.amWork, 140);
+                  const pm = sanitizeShortString(d.pmWork, 140);
+                  if (!am && !pm) return '';
+                  if (/^continued\s+with\s+(?:the\s+)?morning['’]?s?\s+work\.?$/i.test(pm)) {
+                    return `${dn}:${am}`;
+                  }
+                  return `${dn}:AM="${am}"|PM="${pm}"`;
+                })
+                .filter(Boolean)
+                .slice(0, 7)
+                .join('; ');
+              if (!daysStr) return '';
+              return `  ${name} [${dayCount || '?'}d${confirmedCount}]${recurring.length ? ` (recurring: ${recurring.join(', ')})` : ''}: ${daysStr}`;
             })
             .filter(Boolean)
-            .slice(0, 20)
+            .slice(0, 25)
         : [];
 
       const learnedObj =
@@ -548,16 +578,6 @@ async function startServer() {
           : null;
       const learnedParts: string[] = [];
       if (learnedObj) {
-        if (Array.isArray(learnedObj.siteJobs) && learnedObj.siteJobs.length) {
-          const sj = learnedObj.siteJobs
-            .filter((x): x is string => typeof x === 'string')
-            .map((x) => x.trim().slice(0, 80))
-            .filter(Boolean)
-            .slice(0, 12);
-          if (sj.length) learnedParts.push(`KnownSiteJobs: ${sj.join(' | ')}`);
-        }
-        const typ = sanitizeShortString(learnedObj.typicalShift, 24);
-        if (typ) learnedParts.push(`TypicalShift: ${typ}`);
         if (Array.isArray(learnedObj.knownForemen) && learnedObj.knownForemen.length) {
           const kf = learnedObj.knownForemen
             .filter((x): x is string => typeof x === 'string')
@@ -611,7 +631,7 @@ async function startServer() {
         workPresets.length ? `Tasks: ${workPresets.join(' | ')}` : '',
         memoryNotes.length ? `Memory: ${memoryNotes.join(' | ')}` : '',
         correctionsList.length ? `PastCorrections: ${correctionsList.join(' | ')}` : '',
-        approvedList.length ? `ApprovedExamples: ${approvedList.join(' | ')}` : '',
+        weeklyTemplatesList.length ? `WeeklyWorkTemplates:\n${weeklyTemplatesList.join('\n')}` : '',
         learnedParts.length ? `UserHabits: ${learnedParts.join(' ; ')}` : '',
         recentTurnsList.length ? `RecentConversation:\n  ${recentTurnsList.join('\n  ')}` : '',
         userText ? `Message: ${userText}` : 'Listen to the attached voice command and fill/update the sheet.',
@@ -650,12 +670,13 @@ RULES:
 8. COPY / NO GUESSING: For copy/repeat commands ("kopijuok...", "tas pats kaip...", "pildyk kaip praeitą savaitę"), read from "Current sheet" or "Last saved week" and copy those days. Otherwise NEVER invent times, lodge, site, amWork, or pmWork if unmentioned (except weekTemplate="standard"/"long" where BOTH hours and £50 lodge are ALWAYS required together).
 9. OVERWRITE: overwriteConfirmed=true ONLY if explicitly told to change/replace/overwrite (or in a follow-up correction like "actually make it Thursday" / "no, change that to..."); else false.
 10. TIMES/LODGE: 24h HH:MM. Lodge as "£50".
-11. MEMORY & SELF-LEARNING (CRITICAL!):
-   - "PastCorrections" shows mistakes you previously made and how the user fixed them ("wrong" -> "right"). ALWAYS obey PastCorrections and NEVER repeat the wrong mapping!
-   - "ApprovedExamples" shows previous commands/phrasing confirmed correct by the user. Reuse those exact successful mappings when similar commands appear (unless PastCorrections overrides them).
+11. WEEKLY TEMPLATE LEARNING & MEMORY (CRITICAL!):
+   - "WeeklyWorkTemplates" holds full-week AM/PM work layouts (Template 001, Template 002, ...) confirmed by the worker only when clicking "Send PDF". Each template stores ONLY work titles/descriptions, AM/PM split, recurring task sequence, and weekly combinations (NEVER working hours, start/finish times, breaks, lodge, sites/links, or PDFs).
+   - When the user asks to fill, continue, or suggest weekly work patterns (or describes partial tasks for a new week), analyze the new week's structure and compare ALL "WeeklyWorkTemplates" to pick/adapt the best matching AM/PM work sequence — NEVER blindly copy a single template, and NEVER override Standard Week / Long Week hours or invent sites/links from templates.
+   - "PastCorrections" shows word/spelling fixes ("wrong" -> "right"). ALWAYS obey PastCorrections and NEVER repeat the wrong mapping! (Never emit correctionLearn for hours, start/finish times, breaks, lodge, or sites/links.)
    - "Memory" shows explicit user rules. Always apply them.
-   - "RecentConversation" shows the last few turns. If the user rejects or corrects the last turn ("negerai", "blogai", "neteisingai", "ne taip", "pakeisk", "pataisyk", "actually...", "wrong", "no, change that to...", "not X, Y"), resolve the field/day from RecentConversation, set isCorrectionToLastTurn=true, set overwriteConfirmed=true so it updates directly, and fill correctionLearn={wrongValue, rightValue, fieldLabel} whenever a clear wrong->right fix exists.
-   - "UserHabits" shows known Site->Job No pairs and typical shift times from past weeks. ONLY emit sanityWarning when there is a genuine error or impossible time (e.g. finish time earlier than start time, or an impossibly long shift); NEVER emit sanityWarning for optional hints on a valid command.
+   - "RecentConversation" shows the last few turns. If the user rejects or corrects the last turn ("negerai", "blogai", "neteisingai", "ne taip", "pakeisk", "pataisyk", "actually...", "wrong", "no, change that to...", "not X, Y"), resolve the field/day from RecentConversation, set isCorrectionToLastTurn=true, set overwriteConfirmed=true so it updates directly, and fill correctionLearn={wrongValue, rightValue, fieldLabel} only for work/person wording fixes.
+   - ONLY emit sanityWarning when there is a genuine error or impossible time (e.g. finish time earlier than start time, or an impossibly long shift); NEVER emit sanityWarning for optional hints on a valid command.
    - "Atsimink/remember" -> memorySave; "pamiršk/forget" -> memoryForget.
 12. TRANSCRIPT: ALWAYS populate "transcript" with a short, faithful transcription of what the user actually said in the audio (or typed in Message), so they can see what you heard and teach you if anything was misheard.
 13. ACTIONS: "check" (patikrink/missing), "share" (siųsk PDF), "preview" (peržiūrėti PDF), "signature" (parašas/signature please/open signature pad), else "none".

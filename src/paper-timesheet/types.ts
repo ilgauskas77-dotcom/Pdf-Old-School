@@ -88,12 +88,23 @@ export interface DenzelChatTurn {
   timestamp: number;
 }
 
-export interface DenzelApprovedExample {
+export interface DenzelWeeklyTemplateDay {
+  dayIndex: number;
+  dayName: string;
+  amWork: string;
+  pmWork: string;
+}
+
+export interface DenzelWeeklyTemplate {
   id: string;
-  inputText: string;
-  appliedSummary: string;
-  patchKeys: string[];
+  name: string;
+  signature: string;
+  dayCount: number;
+  days: DenzelWeeklyTemplateDay[];
+  recurringWorks: string[];
+  summary: string;
+  confirmedCount: number;
   createdAt: string;
-  hits?: number;
+  lastConfirmedAt: string;
 }
 

@@ -1,7 +1,8 @@
 import type {
-  DenzelApprovedExample,
   DenzelChatTurn,
   DenzelCorrection,
+  DenzelWeeklyTemplate,
+  DenzelWeeklyTemplateDay,
   PaperDayRow,
   PaperMissingItem,
   PaperSavedWeek,
@@ -1534,27 +1535,12 @@ export function buildLearnedPatternsFromHistory(
   knownForemen: string[];
   knownEmployee: string;
 } {
-  const siteJobsMap = new Map<string, string>();
   const foremenSet = new Set<string>();
-  const shiftCounts = new Map<string, number>();
   let knownEmployee = currentSheet.employee.trim();
 
   const inspectSheet = (s: PaperSheetData) => {
     if (!knownEmployee && s.employee.trim()) knownEmployee = s.employee.trim();
     if (s.foreman.trim()) foremenSet.add(s.foreman.trim());
-    for (const row of s.days) {
-      if (row.start.trim() && row.finish.trim()) {
-        const key = `${row.start.trim()}-${row.finish.trim()}`;
-        shiftCounts.set(key, (shiftCounts.get(key) ?? 0) + 1);
-      }
-      if (row.location.trim()) {
-        const parsed = parseSiteValue(row.location);
-        const siteName = [parsed.store, parsed.city].filter(Boolean).join(' ').trim();
-        if (siteName && parsed.jobNo && !siteJobsMap.has(siteName.toLowerCase())) {
-          siteJobsMap.set(siteName.toLowerCase(), `${siteName} -> Job No: ${parsed.jobNo}`);
-        }
-      }
-    }
   };
 
   inspectSheet(currentSheet);
@@ -1562,105 +1548,273 @@ export function buildLearnedPatternsFromHistory(
     inspectSheet(wk.sheet);
   }
 
-  let typicalShift = '';
-  let maxCount = 0;
-  for (const [shift, cnt] of shiftCounts.entries()) {
-    if (cnt > maxCount) {
-      maxCount = cnt;
-      typicalShift = shift;
-    }
-  }
-
   return {
-    siteJobs: Array.from(siteJobsMap.values()).slice(0, 12),
-    typicalShift: maxCount >= 2 ? typicalShift : '',
+    siteJobs: [],
+    typicalShift: '',
     knownForemen: Array.from(foremenSet).slice(0, 6),
     knownEmployee,
   };
 }
 
-const DENZEL_APPROVED_STORAGE_KEY = 'spv-paper-app-denzel-approved-v1';
+const DENZEL_WEEKLY_TEMPLATES_KEY = 'spv-paper-app-denzel-weekly-templates-v1';
+const MAX_WEEKLY_TEMPLATES = 200;
 
-export function loadDenzelApprovedExamples(): DenzelApprovedExample[] {
+function stripLinksAndSanitizeWork(raw: string): string {
+  return raw
+    .replace(/https?:\/\/\S+/gi, '')
+    .replace(/\bwww\.\S+/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 350);
+}
+
+function hasDayActivityForTemplate(row: PaperDayRow | undefined): boolean {
+  if (!row) return false;
+  return Boolean(
+    row.start.trim() ||
+      row.finish.trim() ||
+      row.hours.trim() ||
+      row.lodge.trim() ||
+      row.location.trim() ||
+      row.amWork.trim() ||
+      row.pmWork.trim()
+  );
+}
+
+function isContinuedMorningPhrase(text: string): boolean {
+  return /^continued\s+with\s+(?:the\s+)?morning['’]?s?\s+work\.?$/i.test(text.trim());
+}
+
+function normalizeWorkSignatureToken(text: string): string {
+  return text.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function extractRecurringWorks(days: DenzelWeeklyTemplateDay[]): string[] {
+  const counts = new Map<string, { label: string; count: number }>();
+  for (const day of days) {
+    const candidates = [day.amWork, day.pmWork];
+    for (const raw of candidates) {
+      const clean = raw.trim();
+      if (!clean || isContinuedMorningPhrase(clean)) continue;
+      const key = normalizeWorkSignatureToken(clean);
+      const prev = counts.get(key);
+      if (prev) {
+        prev.count += 1;
+      } else {
+        counts.set(key, { label: clean, count: 1 });
+      }
+    }
+  }
+  return Array.from(counts.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 5)
+    .map((x) => x.label);
+}
+
+function buildWeeklyTemplateSummary(days: DenzelWeeklyTemplateDay[]): string {
+  return days
+    .map((d) => {
+      const am = d.amWork.trim();
+      const pm = d.pmWork.trim();
+      if (isContinuedMorningPhrase(pm)) {
+        return `${d.dayName}: ${am}`;
+      }
+      return `${d.dayName}: AM ${am} / PM ${pm}`;
+    })
+    .join(' · ')
+    .slice(0, 420);
+}
+
+function getNextTemplateName(existing: DenzelWeeklyTemplate[]): string {
+  let maxNum = 0;
+  for (const tpl of existing) {
+    const m = /^Template\s+(\d+)$/i.exec(tpl.name.trim());
+    if (m) {
+      const n = Number.parseInt(m[1], 10);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  }
+  return `Template ${String(maxNum + 1).padStart(3, '0')}`;
+}
+
+export function loadDenzelWeeklyTemplates(): DenzelWeeklyTemplate[] {
   if (typeof window === 'undefined') return [];
   try {
-    const raw = localStorage.getItem(DENZEL_APPROVED_STORAGE_KEY);
+    const raw = localStorage.getItem(DENZEL_WEEKLY_TEMPLATES_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     return parsed
       .filter(
-        (x): x is DenzelApprovedExample =>
+        (x): x is DenzelWeeklyTemplate =>
           Boolean(
             x &&
               typeof x === 'object' &&
-              typeof (x as DenzelApprovedExample).inputText === 'string' &&
-              typeof (x as DenzelApprovedExample).appliedSummary === 'string'
+              typeof (x as DenzelWeeklyTemplate).name === 'string' &&
+              Array.isArray((x as DenzelWeeklyTemplate).days)
           )
       )
-      .map((x) => ({
-        id: typeof x.id === 'string' && x.id ? x.id : `apr-${Date.now()}`,
-        inputText: x.inputText.trim().slice(0, 220),
-        appliedSummary: x.appliedSummary.trim().slice(0, 220),
-        patchKeys: Array.isArray(x.patchKeys)
-          ? x.patchKeys.filter((k): k is string => typeof k === 'string').slice(0, 30)
-          : [],
-        createdAt: typeof x.createdAt === 'string' ? x.createdAt : new Date().toISOString(),
-        hits: typeof x.hits === 'number' && x.hits > 0 ? x.hits : 1,
-      }))
-      .filter((x) => x.inputText && x.appliedSummary)
-      .slice(0, 40);
+      .map((x, idx) => {
+        const cleanDays: DenzelWeeklyTemplateDay[] = x.days
+          .filter(
+            (d): d is DenzelWeeklyTemplateDay =>
+              Boolean(
+                d &&
+                  typeof d === 'object' &&
+                  typeof d.dayIndex === 'number' &&
+                  typeof d.amWork === 'string' &&
+                  typeof d.pmWork === 'string'
+              )
+          )
+          .map((d) => ({
+            dayIndex: Math.trunc(d.dayIndex),
+            dayName:
+              typeof d.dayName === 'string' && d.dayName.trim()
+                ? d.dayName.trim()
+                : PAPER_SHORT_DAYS[Math.trunc(d.dayIndex)] ?? `D${Math.trunc(d.dayIndex) + 1}`,
+            amWork: stripLinksAndSanitizeWork(d.amWork),
+            pmWork: stripLinksAndSanitizeWork(d.pmWork),
+          }))
+          .filter((d) => d.dayIndex >= 0 && d.dayIndex <= 6 && d.amWork && d.pmWork);
+
+        const signature =
+          typeof x.signature === 'string' && x.signature.trim()
+            ? x.signature.trim()
+            : cleanDays
+                .map(
+                  (d) =>
+                    `${d.dayIndex}:${normalizeWorkSignatureToken(d.amWork)}|${normalizeWorkSignatureToken(d.pmWork)}`
+                )
+                .join('||');
+
+        const recurringWorks = Array.isArray(x.recurringWorks)
+          ? x.recurringWorks
+              .filter((r): r is string => typeof r === 'string' && Boolean(r.trim()))
+              .map((r) => stripLinksAndSanitizeWork(r))
+              .filter(Boolean)
+              .slice(0, 6)
+          : extractRecurringWorks(cleanDays);
+
+        return {
+          id: typeof x.id === 'string' && x.id ? x.id : `wtpl-${idx}-${Date.now()}`,
+          name: x.name.trim() || `Template ${String(idx + 1).padStart(3, '0')}`,
+          signature,
+          dayCount: cleanDays.length,
+          days: cleanDays,
+          recurringWorks,
+          summary:
+            typeof x.summary === 'string' && x.summary.trim()
+              ? x.summary.trim()
+              : buildWeeklyTemplateSummary(cleanDays),
+          confirmedCount:
+            typeof x.confirmedCount === 'number' && x.confirmedCount > 0 ? x.confirmedCount : 1,
+          createdAt: typeof x.createdAt === 'string' ? x.createdAt : new Date().toISOString(),
+          lastConfirmedAt:
+            typeof x.lastConfirmedAt === 'string'
+              ? x.lastConfirmedAt
+              : typeof x.createdAt === 'string'
+                ? x.createdAt
+                : new Date().toISOString(),
+        };
+      })
+      .filter((x) => x.days.length >= 5)
+      .slice(0, MAX_WEEKLY_TEMPLATES);
   } catch {
     return [];
   }
 }
 
-export function saveDenzelApprovedExamples(items: DenzelApprovedExample[]): void {
+export function saveDenzelWeeklyTemplates(items: DenzelWeeklyTemplate[]): void {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(DENZEL_APPROVED_STORAGE_KEY, JSON.stringify(items.slice(0, 40)));
+    localStorage.setItem(
+      DENZEL_WEEKLY_TEMPLATES_KEY,
+      JSON.stringify(items.slice(0, MAX_WEEKLY_TEMPLATES))
+    );
     emitDenzelBrainUpdated();
   } catch {
     // ignore storage errors
   }
 }
 
-export function recordDenzelApprovedExample(
-  inputText: string,
-  appliedSummary: string,
-  patchKeys: string[]
-): DenzelApprovedExample | null {
-  const inputClean = inputText.trim().slice(0, 220);
-  const summaryClean = appliedSummary.trim().slice(0, 220);
-  if (!inputClean || !summaryClean) return null;
+export function recordConfirmedWeeklyTemplate(
+  sheet: PaperSheetData
+): { template: DenzelWeeklyTemplate; isNew: boolean } | null {
+  if (!sheet || !Array.isArray(sheet.days) || sheet.days.length < 5) return null;
 
-  const current = loadDenzelApprovedExamples();
-  const inputLower = inputClean.toLowerCase();
-  const existingIdx = current.findIndex((e) => e.inputText.toLowerCase() === inputLower);
+  const collectedDays: DenzelWeeklyTemplateDay[] = [];
+  for (let i = 0; i < 7; i++) {
+    const row = sheet.days[i];
+    const isWeekday = i <= 4;
+    const activeWeekend = i >= 5 && hasDayActivityForTemplate(row);
 
-  const entry: DenzelApprovedExample = {
-    id:
-      existingIdx >= 0
-        ? current[existingIdx].id
-        : `apr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    inputText: inputClean,
-    appliedSummary: summaryClean,
-    patchKeys: patchKeys.slice(0, 30),
-    createdAt: new Date().toISOString(),
-    hits: existingIdx >= 0 ? (current[existingIdx].hits ?? 1) + 1 : 1,
+    if (!isWeekday && !activeWeekend) continue;
+
+    const amWork = stripLinksAndSanitizeWork(row?.amWork ?? '');
+    const pmWork = stripLinksAndSanitizeWork(row?.pmWork ?? '');
+
+    // Must be a full, verified week: every worked day (all Mon-Fri + any active Sat/Sun) needs both AM and PM work.
+    if (!amWork || !pmWork) {
+      return null;
+    }
+
+    collectedDays.push({
+      dayIndex: i,
+      dayName: PAPER_SHORT_DAYS[i] ?? `D${i + 1}`,
+      amWork,
+      pmWork,
+    });
+  }
+
+  if (collectedDays.length < 5) return null;
+
+  const signature = collectedDays
+    .map(
+      (d) =>
+        `${d.dayIndex}:${normalizeWorkSignatureToken(d.amWork)}|${normalizeWorkSignatureToken(d.pmWork)}`
+    )
+    .join('||');
+
+  const nowIso = new Date().toISOString();
+  const existing = loadDenzelWeeklyTemplates();
+  const matchIdx = existing.findIndex((t) => t.signature === signature);
+
+  if (matchIdx >= 0) {
+    const updated: DenzelWeeklyTemplate = {
+      ...existing[matchIdx],
+      confirmedCount: (existing[matchIdx].confirmedCount ?? 1) + 1,
+      lastConfirmedAt: nowIso,
+    };
+    const next = existing.map((t, i) => (i === matchIdx ? updated : t));
+    saveDenzelWeeklyTemplates(next);
+    return { template: updated, isNew: false };
+  }
+
+  const created: DenzelWeeklyTemplate = {
+    id: `wtpl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name: getNextTemplateName(existing),
+    signature,
+    dayCount: collectedDays.length,
+    days: collectedDays,
+    recurringWorks: extractRecurringWorks(collectedDays),
+    summary: buildWeeklyTemplateSummary(collectedDays),
+    confirmedCount: 1,
+    createdAt: nowIso,
+    lastConfirmedAt: nowIso,
   };
 
-  const next = [entry, ...current.filter((e) => e.id !== entry.id)].slice(0, 40);
-  saveDenzelApprovedExamples(next);
-  return entry;
+  // Preserve all existing older templates; append new template without evicting earlier patterns.
+  const next = [...existing, created].slice(-MAX_WEEKLY_TEMPLATES);
+  saveDenzelWeeklyTemplates(next);
+  return { template: created, isNew: true };
 }
 
-export function removeDenzelApprovedExampleById(id: string): DenzelApprovedExample[] {
-  if (!id) return loadDenzelApprovedExamples();
-  const current = loadDenzelApprovedExamples();
-  const next = current.filter((e) => e.id !== id);
+export function removeDenzelWeeklyTemplateById(id: string): DenzelWeeklyTemplate[] {
+  if (!id) return loadDenzelWeeklyTemplates();
+  const current = loadDenzelWeeklyTemplates();
+  const next = current.filter((t) => t.id !== id);
   if (next.length !== current.length) {
-    saveDenzelApprovedExamples(next);
+    saveDenzelWeeklyTemplates(next);
   }
   return next;
 }

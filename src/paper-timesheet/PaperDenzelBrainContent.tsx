@@ -3,16 +3,16 @@ import { Brain, CheckCircle2, MessageSquareOff, Plus, Sparkles, Trash2 } from 'l
 import {
   DENZEL_BRAIN_UPDATED_EVENT,
   clearDenzelChatHistory,
-  loadDenzelApprovedExamples,
   loadDenzelChatHistory,
   loadDenzelCorrections,
   loadDenzelMemoryList,
+  loadDenzelWeeklyTemplates,
   recordDenzelCorrection,
-  removeDenzelApprovedExampleById,
+  removeDenzelWeeklyTemplateById,
   saveDenzelCorrections,
   saveDenzelMemoryList,
 } from './storage';
-import type { DenzelApprovedExample, DenzelCorrection } from './types';
+import type { DenzelCorrection, DenzelWeeklyTemplate } from './types';
 
 interface PaperDenzelBrainContentProps {
   open: boolean;
@@ -21,8 +21,8 @@ interface PaperDenzelBrainContentProps {
 export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = ({ open }) => {
   const [memory, setMemory] = useState<string[]>(() => loadDenzelMemoryList());
   const [corrections, setCorrections] = useState<DenzelCorrection[]>(() => loadDenzelCorrections());
-  const [approved, setApproved] = useState<DenzelApprovedExample[]>(() =>
-    loadDenzelApprovedExamples()
+  const [templates, setTemplates] = useState<DenzelWeeklyTemplate[]>(() =>
+    loadDenzelWeeklyTemplates()
   );
   const [chatCount, setChatCount] = useState<number>(() => loadDenzelChatHistory().length);
 
@@ -33,7 +33,7 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
   const syncFromStorage = () => {
     setMemory(loadDenzelMemoryList());
     setCorrections(loadDenzelCorrections());
-    setApproved(loadDenzelApprovedExamples());
+    setTemplates(loadDenzelWeeklyTemplates());
     setChatCount(loadDenzelChatHistory().length);
   };
 
@@ -78,8 +78,8 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
     saveDenzelCorrections(next);
   };
 
-  const handleDeleteApproved = (id: string) => {
-    setApproved(removeDenzelApprovedExampleById(id));
+  const handleDeleteTemplate = (id: string) => {
+    setTemplates(removeDenzelWeeklyTemplateById(id));
   };
 
   return (
@@ -92,7 +92,7 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
             <span>Denzel Self-Learning Brain</span>
           </div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-            {approved.length} approved · {corrections.length} fixes · {memory.length} rules
+            {templates.length} templates · {corrections.length} fixes · {memory.length} rules
           </p>
         </div>
         {chatCount > 0 && (
@@ -110,41 +110,50 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
         )}
       </div>
 
-      {/* Section 1: Confirmed Approved Understandings */}
+      {/* Section 1: Confirmed Weekly Work Templates (Saved strictly on Send PDF) */}
       <section className="space-y-2">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-            <span>Approved Understandings</span>
+            <span>Weekly Work Templates</span>
           </h3>
-          <span className="text-[10px] font-semibold text-slate-400">Auto-confirmed</span>
+          <span className="text-[10px] font-semibold text-slate-400">On Send PDF</span>
         </div>
 
-        {approved.length === 0 ? (
+        {templates.length === 0 ? (
           <p className="text-[11px] text-slate-500 dark:text-slate-400 rounded-xl border border-dashed border-slate-200 dark:border-slate-700 px-3 py-2">
-            Clean fills are saved here automatically. If you edit or tell Denzel to change one,
-            it is removed and learned as a fix.
+            Full weekly AM &amp; PM work layouts are saved here automatically when you complete a
+            week and press Share / Send PDF. Working hours, times, and sites are never stored.
           </p>
         ) : (
           <div className="space-y-1.5">
-            {approved.map((item) => (
+            {[...templates].reverse().map((tpl) => (
               <div
-                key={item.id}
-                className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 px-2.5 py-1.5 flex items-center justify-between gap-2"
+                key={tpl.id}
+                className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 px-2.5 py-2 flex items-start justify-between gap-2"
               >
-                <div className="min-w-0 text-[11px] leading-snug space-y-0.5">
-                  <div className="font-semibold text-slate-800 dark:text-slate-100 truncate">
-                    &ldquo;{item.inputText}&rdquo;
+                <div className="min-w-0 text-[11px] leading-snug space-y-1">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="font-extrabold text-slate-900 dark:text-white">
+                      {tpl.name}
+                    </span>
+                    <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                      {tpl.dayCount}d{tpl.confirmedCount > 1 ? ` · ×${tpl.confirmedCount}` : ''}
+                    </span>
                   </div>
-                  <div className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 truncate">
-                    → {item.appliedSummary}
-                    {item.hits && item.hits > 1 ? ` ×${item.hits}` : ''}
+                  {tpl.recurringWorks.length > 0 && (
+                    <div className="text-[10px] font-semibold text-slate-700 dark:text-slate-200 line-clamp-1">
+                      Recurring: {tpl.recurringWorks.join(' · ')}
+                    </div>
+                  )}
+                  <div className="text-[10px] text-slate-600 dark:text-slate-300 line-clamp-2">
+                    {tpl.summary}
                   </div>
                 </div>
                 <button
                   type="button"
-                  onClick={() => handleDeleteApproved(item.id)}
-                  aria-label="Delete approved understanding"
+                  onClick={() => handleDeleteTemplate(tpl.id)}
+                  aria-label={`Delete ${tpl.name}`}
                   className="min-h-[28px] min-w-[28px] rounded-lg flex items-center justify-center text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
                 >
                   <Trash2 className="w-3.5 h-3.5" />

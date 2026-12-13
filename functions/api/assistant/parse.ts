@@ -168,9 +168,17 @@ function hasRowActivity(row: IncomingDayRow | undefined): boolean {
   );
 }
 
+function isStandardTimeMatch(u: Record<string, unknown>, startTarget: string, finishTarget: string, hoursTarget: string): boolean {
+  const s = sanitizeShortString(u.start, 16);
+  const f = sanitizeShortString(u.finish, 16);
+  const h = sanitizeShortString(u.hours, 16).toLowerCase();
+  return (s === startTarget && f === finishTarget) || h === hoursTarget;
+}
+
 function normalizeDayUpdates(
   dayUpdates: unknown[],
-  sheetRaw: unknown
+  sheetRaw: unknown,
+  rawWeekTemplate?: unknown
 ): Record<string, unknown>[] {
   const sheetObj =
     sheetRaw && typeof sheetRaw === 'object' ? (sheetRaw as Record<string, unknown>) : {};
@@ -185,6 +193,97 @@ function normalizeDayUpdates(
       }
       return nextItem;
     });
+
+  const tpl =
+    typeof rawWeekTemplate === 'string' ? rawWeekTemplate.trim().toLowerCase() : 'none';
+
+  if (tpl === 'standard') {
+    const byIdx = new Map<number, Record<string, unknown>>();
+    for (const item of normalized) {
+      const idx = Math.trunc(Number(item.dayIndex));
+      if (idx >= 0 && idx <= 4) byIdx.set(idx, item);
+    }
+    const anyOverwrite = normalized.some((item) => Boolean(item.overwriteConfirmed));
+    return [0, 1, 2, 3, 4].map((idx) => {
+      const existing = byIdx.get(idx) ?? {};
+      const isFri = idx === 4;
+      return {
+        ...existing,
+        dayIndex: idx,
+        start: '07:00',
+        finish: isFri ? '16:30' : '19:00',
+        hours: isFri ? '8.5h' : '11h',
+        lodge: isFri ? '' : '£50',
+        ...(anyOverwrite ? { overwriteConfirmed: true } : {}),
+      };
+    });
+  }
+
+  if (tpl === 'long') {
+    const byIdx = new Map<number, Record<string, unknown>>();
+    for (const item of normalized) {
+      const idx = Math.trunc(Number(item.dayIndex));
+      if (idx >= 0 && idx <= 6) byIdx.set(idx, item);
+    }
+    const anyOverwrite = normalized.some((item) => Boolean(item.overwriteConfirmed));
+    return [0, 1, 2, 3, 4, 5, 6].map((idx) => {
+      const existing = byIdx.get(idx) ?? {};
+      return {
+        ...existing,
+        dayIndex: idx,
+        start: '07:00',
+        finish: '19:00',
+        hours: '11h',
+        lodge: '£50',
+        ...(anyOverwrite ? { overwriteConfirmed: true } : {}),
+      };
+    });
+  }
+
+  // Fallback pattern guard: if Gemini emitted 5-day Standard or 7-day Long template hours without lodge, inject £50 lodge
+  const byIdxFallback = new Map<number, Record<string, unknown>>();
+  for (const item of normalized) {
+    const idx = Math.trunc(Number(item.dayIndex));
+    if (idx >= 0 && idx <= 6) byIdxFallback.set(idx, item);
+  }
+  const looksLikeLongWeek =
+    [0, 1, 2, 3, 4, 5, 6].every((idx) => {
+      const row = byIdxFallback.get(idx);
+      return row ? isStandardTimeMatch(row, '07:00', '19:00', '11h') : false;
+    });
+  if (looksLikeLongWeek) {
+    return normalized.map((item) => {
+      const idx = Math.trunc(Number(item.dayIndex));
+      if (idx >= 0 && idx <= 6 && !sanitizeShortString(item.lodge, 16)) {
+        return { ...item, lodge: '£50' };
+      }
+      return item;
+    });
+  }
+
+  const looksLikeStandardWeek =
+    [0, 1, 2, 3].every((idx) => {
+      const row = byIdxFallback.get(idx);
+      return row ? isStandardTimeMatch(row, '07:00', '19:00', '11h') : false;
+    }) &&
+    (() => {
+      const fri = byIdxFallback.get(4);
+      return fri ? isStandardTimeMatch(fri, '07:00', '16:30', '8.5h') : false;
+    })();
+
+  if (looksLikeStandardWeek) {
+    const withLodge = normalized.map((item) => {
+      const idx = Math.trunc(Number(item.dayIndex));
+      if (idx >= 0 && idx <= 3 && !sanitizeShortString(item.lodge, 16)) {
+        return { ...item, lodge: '£50' };
+      }
+      return item;
+    });
+    return withLodge.filter((item) => {
+      const idx = Math.trunc(Number(item.dayIndex));
+      return idx !== 5 && idx !== 6;
+    });
+  }
 
   // Prevent week-wide site/work prompts from leaking onto blank Sat (5) & Sun (6)
   const coversWeekdays = [0, 1, 2, 3, 4].every((idx) =>
@@ -483,10 +582,13 @@ RULES:
 6. WORK AM / PM RULES:
    - Whole-day work OR AM-only work ("pirmadienį dariau...", "pirmadienis AM...") when no separate PM task is given: put the English task in "amWork" AND set "pmWork" to "Continued with the morning’s work." (unless two distinct tasks were given for AM and PM).
    - PM-only work ("pirmadienis PM...", "popiet...", "after break..."): put ONLY "pmWork" and OMIT "amWork" completely — NEVER invent, fill, or alter "amWork" when only PM was mentioned (leave AM blank if blank, or keep existing AM text untouched).
-7. WEEK TEMPLATES (TIMES & LODGE ONLY — NEVER invent or fill amWork, pmWork, or location unless explicitly spoken in this command!):
-   - "Standartinė / 5 dienų / standard week" (dayIndex 0..4): Mon-Thu (0..3) start="07:00", finish="19:00", hours="11h", lodge="£50"; Fri (4) start="07:00", finish="16:30", hours="8.5h", lodge="" (NO lodge on Friday; Sat-Sun off). Leave location, amWork, pmWork omitted unless explicitly spoken.
-   - "Ilga / 7 dienų / long week" (dayIndex 0..6): Mon-Sun (0..6) start="07:00", finish="19:00", hours="11h", lodge="£50" on all 7 days (77h & £350 total). Leave location, amWork, pmWork omitted unless explicitly spoken.
-8. COPY / NO GUESSING: For copy/repeat commands ("kopijuok...", "tas pats kaip...", "pildyk kaip praeitą savaitę"), read from "Current sheet" or "Last saved week" and copy those days. Otherwise NEVER invent times, lodge, site, amWork, or pmWork if unmentioned.
+7. WEEK TEMPLATES (ALWAYS FILL HOURS & £50 LODGE TOGETHER! NEVER invent amWork, pmWork, or location unless explicitly spoken!):
+   - "standard week" / "five days week" / "five day week" / "5 days week" / "standartinė savaitė" / "5 dienų savaitė" / "normal week":
+     Set weekTemplate="standard" AND emit dayIndex 0..4: Mon-Thu (0..3) start="07:00", finish="19:00", hours="11h", lodge="£50" (MANDATORY 4x £50 lodge even if user does not say "lodge"!); Fri (4) start="07:00", finish="16:30", hours="8.5h", lodge="" (no lodge on Friday; Sat-Sun off).
+   - "long week" / "full week" / "seven days week" / "seven day week" / "7 days week" / "ilga savaitė" / "pilna savaitė" / "7 dienų savaitė":
+     Set weekTemplate="long" AND emit dayIndex 0..6: Mon-Sun (0..6) ALL 7 days start="07:00", finish="19:00", hours="11h", lodge="£50" (MANDATORY 7x £50 lodge = £350 & 77h even if user does not say "lodge"!).
+   - Otherwise set weekTemplate="none".
+8. COPY / NO GUESSING: For copy/repeat commands ("kopijuok...", "tas pats kaip...", "pildyk kaip praeitą savaitę"), read from "Current sheet" or "Last saved week" and copy those days. Otherwise NEVER invent times, lodge, site, amWork, or pmWork if unmentioned (except weekTemplate="standard"/"long" where BOTH hours and £50 lodge are ALWAYS required together).
 9. OVERWRITE: overwriteConfirmed=true ONLY if explicitly told to change/replace/overwrite; else false.
 10. TIMES/LODGE: 24h HH:MM. Lodge as "£50".
 11. MEMORY: "Atsimink/remember" -> memorySave; "pamiršk/forget" -> memoryForget.
@@ -501,6 +603,7 @@ RULES:
       properties: {
         understood: { type: 'BOOLEAN' },
         intentType: { type: 'STRING' },
+        weekTemplate: { type: 'STRING' },
         reply: { type: 'STRING' },
         action: { type: 'STRING' },
         memorySave: { type: 'ARRAY', items: { type: 'STRING' } },
@@ -582,7 +685,8 @@ RULES:
     const parsed = JSON.parse(rawJson || '{}') as Record<string, unknown>;
     const fixedUpdates = normalizeDayUpdates(
       Array.isArray(parsed.dayUpdates) ? parsed.dayUpdates : [],
-      body.sheet
+      body.sheet,
+      parsed.weekTemplate
     );
 
     const rawAction = typeof parsed.action === 'string' ? parsed.action.trim().toLowerCase() : 'none';

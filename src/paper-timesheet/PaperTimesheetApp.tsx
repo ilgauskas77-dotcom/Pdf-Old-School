@@ -689,14 +689,13 @@ export const PaperTimesheetApp: React.FC = () => {
 
   const handleClearJobsOnly = () => {
     const hasJobs = sheetRef.current.days.some((row) =>
-      Boolean(row.location.trim() || row.amWork.trim() || row.pmWork.trim())
+      Boolean(row.amWork.trim() || row.pmWork.trim())
     );
     if (!hasJobs) return;
     const next: PaperSheetData = {
       ...sheetRef.current,
       days: sheetRef.current.days.map((row) => ({
         ...row,
-        location: '',
         amWork: '',
         pmWork: '',
       })),

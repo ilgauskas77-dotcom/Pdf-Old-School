@@ -225,7 +225,7 @@ export const PaperBottomBar: React.FC<PaperBottomBarProps> = ({
 
   const isZoomed = zoomPercent > 105;
   const hasAnyJobs = sheet.days.some((row) =>
-    Boolean(row.location.trim() || row.amWork.trim() || row.pmWork.trim())
+    Boolean(row.amWork.trim() || row.pmWork.trim())
   );
 
   return (

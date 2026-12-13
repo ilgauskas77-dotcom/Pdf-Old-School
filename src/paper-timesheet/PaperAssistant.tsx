@@ -326,11 +326,10 @@ function planAssistantUpdates(
     if (upd.clearJobs) {
       next.days[idx] = {
         ...existingRow,
-        location: '',
         amWork: '',
         pmWork: '',
       };
-      changes.push(`${dayLabel}: Cleared site & work`);
+      changes.push(`${dayLabel}: Cleared AM & PM work`);
       continue;
     }
 

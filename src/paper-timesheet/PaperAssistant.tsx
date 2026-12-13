@@ -724,6 +724,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const voiceHoldTimerRef = useRef<number | null>(null);
   const isHoldActiveRef = useRef(false);
   const startingRecordingRef = useRef(false);
+  const micPermissionGrantedRef = useRef(false);
   const consecutiveFailCountRef = useRef(0);
   const lastRepeatBanterIdxRef = useRef(-1);
   const lastLockoutBanterIdxRef = useRef(-1);
@@ -1459,6 +1460,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       startingRecordingRef.current = false;
+      micPermissionGrantedRef.current = true;
 
       if (!isHoldActiveRef.current) {
         stream.getTracks().forEach((track) => track.stop());
@@ -1518,6 +1520,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     } catch {
       startingRecordingRef.current = false;
       isHoldActiveRef.current = false;
+      micPermissionGrantedRef.current = false;
       stopMediaTracks();
       setOrbPhase('idle');
       showToast({
@@ -1617,10 +1620,56 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     hapticTap(14);
   };
 
+  const checkMicPermissionWithoutActivating = async (): Promise<
+    'granted' | 'denied' | 'unknown'
+  > => {
+    if (micPermissionGrantedRef.current) return 'granted';
+    if (typeof navigator === 'undefined') return 'unknown';
+
+    if (navigator.permissions?.query) {
+      try {
+        const perm = await navigator.permissions.query({
+          name: 'microphone' as PermissionName,
+        });
+        if (perm.state === 'granted') {
+          micPermissionGrantedRef.current = true;
+          return 'granted';
+        }
+        if (perm.state === 'denied') {
+          return 'denied';
+        }
+      } catch {
+        // Safari/iOS may not support permissions.query for microphone
+      }
+    }
+
+    if (navigator.mediaDevices?.enumerateDevices) {
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const hasGrantedAudioLabel = devices.some(
+          (d) => d.kind === 'audioinput' && Boolean(d.label && d.label.trim())
+        );
+        if (hasGrantedAudioLabel) {
+          micPermissionGrantedRef.current = true;
+          return 'granted';
+        }
+      } catch {
+        // ignore enumerateDevices errors
+      }
+    }
+
+    return 'unknown';
+  };
+
   const activateMicPermissionPrompt = async () => {
     clearTimers();
     setResultToast(null);
     setTypePromptOpen(false);
+
+    if (micPermissionGrantedRef.current) {
+      showHoldToSpeakHint();
+      return;
+    }
 
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       showToast({
@@ -1641,10 +1690,33 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     if (startingRecordingRef.current || phaseRef.current === 'recording') return;
     startingRecordingRef.current = true;
     try {
+      const passiveStatus = await checkMicPermissionWithoutActivating();
+      if (passiveStatus === 'granted') {
+        showHoldToSpeakHint();
+        return;
+      }
+      if (passiveStatus === 'denied') {
+        clearHoldHint();
+        showToast({
+          id: Date.now(),
+          title: 'Need mic permission',
+          reply: 'Tap Allow to turn on your microphone, then hold Denzel to speak.',
+          changes: [],
+          conflicts: [],
+          conflictStatus: 'kept',
+          action: 'none',
+          canUndo: false,
+          isError: true,
+        });
+        return;
+      }
+
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       stream.getTracks().forEach((track) => track.stop());
+      micPermissionGrantedRef.current = true;
       showHoldToSpeakHint();
     } catch {
+      micPermissionGrantedRef.current = false;
       clearHoldHint();
       showToast({
         id: Date.now(),

@@ -404,7 +404,6 @@ export const PaperTimesheetApp: React.FC = () => {
   const [signatureOpen, setSignatureOpen] = useState(false);
   const [checkOpen, setCheckOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
-  const [assistantOpen, setAssistantOpen] = useState(false);
   const [weekPickerOpen, setWeekPickerOpen] = useState(false);
   const [showMissingHighlights, setShowMissingHighlights] = useState(false);
 
@@ -2431,11 +2430,10 @@ export const PaperTimesheetApp: React.FC = () => {
       {/* Quick Guide & Phone Install Info Modal */}
       <PaperAboutModal open={aboutOpen} onClose={() => setAboutOpen(false)} />
 
-      {/* Denzel AI Voice & Text Assistant (Orb + Hold-to-Talk + Chat Modal) */}
+      {/* Denzel Single-Button Voice Assistant */}
       <PaperDenzelAssistant
-        orbVisible={
+        visible={
           !isFullScreen &&
-          !assistantOpen &&
           !aboutOpen &&
           !signatureOpen &&
           !toolsOpen &&
@@ -2444,7 +2442,6 @@ export const PaperTimesheetApp: React.FC = () => {
           !weekPickerOpen &&
           !activeMenu
         }
-        modalOpen={assistantOpen}
         sheet={sheet}
         undoCount={undoCount}
         sheetStatus={{
@@ -2455,13 +2452,6 @@ export const PaperTimesheetApp: React.FC = () => {
           lodgeDisplay: headerLodgeDisplay,
           hasSignature: Boolean(sheet.signature),
         }}
-        onOpenModal={() => {
-          setActiveMenu(null);
-          setCheckOpen(false);
-          setToolsOpen(false);
-          setAssistantOpen(true);
-        }}
-        onCloseModal={() => setAssistantOpen(false)}
         onUpdateSheet={commitSheetWithHistory}
         onUndo={handleUndo}
         onOpenCheck={() => {

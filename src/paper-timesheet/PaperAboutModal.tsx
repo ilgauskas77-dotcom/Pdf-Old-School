@@ -80,9 +80,9 @@ export const PaperAboutModal: React.FC<PaperAboutModalProps> = ({ open, onClose 
                 <strong>Foreman signature</strong>.
               </li>
               <li>
-                <strong>Denzel (AI Assistant):</strong> Drag the floating <strong>Denzel</strong> orb
-                anywhere on screen, tap it to open chat, or <strong>hold it steady</strong> to speak
-                right away (LT / EN) and auto-fill days, copy weeks, check missing boxes, or share.
+                <strong>Denzel (AI Voice):</strong> Drag the floating <strong>Denzel</strong> button
+                anywhere on screen. Tap <strong>Denzel</strong> to start speaking (allow microphone
+                when prompted), then tap again to finish and auto-fill your sheet.
               </li>
             </ul>
           </section>

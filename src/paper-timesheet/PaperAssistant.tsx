@@ -826,8 +826,8 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       setOrbPhase('idle');
       showToast({
         id: Date.now(),
-        title: 'Nėra ryšio',
-        reply: 'Įrašas išsaugotas – kai atsiras internetas, paspauskite „Pakartoti“.',
+        title: 'No signal, bab',
+        reply: 'Clip saved — tap Retry once you are back online.',
         changes: [],
         conflicts: [],
         conflictStatus: 'kept',
@@ -887,10 +887,10 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       if (!res.ok) {
         if (res.status === 405) {
           throw new Error(
-            'Klaida 405: šioje nuorodoje dar neįjungtas /api/assistant/parse serverinis maršrutas.'
+            'Error 405: /api/assistant/parse server route is not enabled on this link yet.'
           );
         }
-        throw new Error(data.error || `Klaida (${res.status})`);
+        throw new Error(data.error || `Error (${res.status})`);
       }
 
       pendingRetryAudioRef.current = null;
@@ -946,7 +946,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         setOrbPhase('idle');
         showToast({
           id: Date.now(),
-          title: 'Denzel klausia',
+          title: 'Denzel asks',
           reply: replyText,
           changes,
           conflicts,
@@ -1039,8 +1039,8 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         setOrbPhase('idle');
         showToast({
           id: Date.now(),
-          title: 'Užtruko per ilgai',
-          reply: 'Ryšys su serveriu užstrigo – paspauskite „Pakartoti“.',
+          title: 'Took too long, bab',
+          reply: 'Server connection timed out — tap Retry.',
           changes: [],
           conflicts: [],
           conflictStatus: 'kept',
@@ -1055,8 +1055,8 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       setOrbPhase('idle');
       showToast({
         id: Date.now(),
-        title: 'Denzel klaida',
-        reply: err instanceof Error ? err.message : 'Nepavyko apdoroti balso komandos.',
+        title: 'Denzel error',
+        reply: err instanceof Error ? err.message : 'Could not process that voice command.',
         changes: [],
         conflicts: [],
         conflictStatus: 'kept',
@@ -1098,8 +1098,8 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       setOrbPhase('idle');
       showToast({
         id: Date.now(),
-        title: 'Mikrofonas nepalaikomas',
-        reply: 'Ši naršyklė nepalaiko balso įrašymo.',
+        title: 'Mic not supported',
+        reply: 'This browser does not support voice recording.',
         changes: [],
         conflicts: [],
         conflictStatus: 'kept',
@@ -1154,8 +1154,8 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       setOrbPhase('idle');
       showToast({
         id: Date.now(),
-        title: 'Reikia mikrofono leidimo',
-        reply: 'Paspaudę „Allow“ leiskite naudoti mikrofoną ir palieskite mygtuką dar kartą.',
+        title: 'Need mic permission',
+        reply: 'Tap Allow to turn on your microphone, then hit Denzel again.',
         changes: [],
         conflicts: [],
         conflictStatus: 'kept',
@@ -1201,8 +1201,8 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       setOrbPhase('idle');
       showToast({
         id: Date.now(),
-        title: 'Per trumpas įrašas',
-        reply: 'Nieko neišgirdau, bab — palieskite Denzel ir kalbėkite bent 1 sekundę.',
+        title: 'Clip too short',
+        reply: 'Did not catch a peep, bab — tap Denzel and speak for at least 1 second.',
         changes: [],
         conflicts: [],
         conflictStatus: 'kept',
@@ -1220,8 +1220,8 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       setOrbPhase('idle');
       showToast({
         id: Date.now(),
-        title: 'Denzel klaida',
-        reply: err instanceof Error ? err.message : 'Nepavyko paruošti garso įrašo.',
+        title: 'Denzel error',
+        reply: err instanceof Error ? err.message : 'Could not prepare that audio clip.',
         changes: [],
         conflicts: [],
         conflictStatus: 'kept',
@@ -1301,11 +1301,11 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           <button
             type="button"
             onClick={cancelActiveRecording}
-            aria-label="Atšaukti įrašymą"
+            aria-label="Cancel recording"
             className="min-h-[40px] px-3 rounded-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-rose-50 dark:hover:bg-rose-950/50 text-xs font-extrabold shadow-xl inline-flex items-center gap-1 cursor-pointer active:scale-95 transition-transform"
           >
             <X className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
-            <span>Atšaukti</span>
+            <span>Cancel</span>
           </button>
         </div>
       )}
@@ -1326,7 +1326,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           <button
             type="button"
             onClick={stopThinkingRequest}
-            aria-label="Sustabdyti Denzel"
+            aria-label="Stop Denzel"
             className="h-[32px] px-2.5 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
           >
             <Square className="w-3 h-3 fill-current" />
@@ -1381,7 +1381,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             <button
               type="button"
               onClick={() => setResultToast(null)}
-              aria-label="Uždaryti"
+              aria-label="Close"
               className={`min-h-[30px] min-w-[30px] -mt-1 -mr-1 rounded-lg flex items-center justify-center cursor-pointer shrink-0 ${
                 resultToast.isChat
                   ? 'text-white/70 hover:text-white hover:bg-white/10'
@@ -1408,7 +1408,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
 
           {resultToast.isLockout && cooldownSeconds > 0 && (
             <p className="text-[11px] font-bold text-rose-700 dark:text-rose-300">
-              Bandyti iš naujo galėsite po {cooldownSeconds}s.
+              Try again in {cooldownSeconds}s.
             </p>
           )}
 
@@ -1444,14 +1444,14 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                     onClick={() => handleResolveConflict(false)}
                     className="min-h-[34px] rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
                   >
-                    Palikti seną
+                    Keep old
                   </button>
                   <button
                     type="button"
                     onClick={() => handleResolveConflict(true)}
                     className="min-h-[34px] rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-extrabold cursor-pointer"
                   >
-                    Perrašyti
+                    Overwrite
                   </button>
                 </div>
               )}
@@ -1468,7 +1468,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                   className="min-h-[34px] px-3 rounded-lg bg-[#162d4b] hover:bg-[#1e3d66] text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <RefreshCw className="w-3 h-3" />
-                  <span>Pakartoti</span>
+                  <span>Retry</span>
                 </button>
               )}
               {resultToast.canUndo && undoCount > 0 && (
@@ -1508,7 +1508,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                   className="min-h-[32px] px-3 rounded-lg bg-[#162d4b] hover:bg-[#1e3d66] text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Eye className="w-3 h-3" />
-                  <span>Peržiūrėti PDF</span>
+                  <span>Preview PDF</span>
                 </button>
               )}
               {resultToast.action === 'check' && !sheetStatus.isSorted && (
@@ -1521,7 +1521,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                   className="min-h-[32px] px-3 rounded-lg bg-[#162d4b] hover:bg-[#1e3d66] text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
                 >
                   <CheckCircle2 className="w-3 h-3" />
-                  <span>Patikra (trūksta {sheetStatus.missingCount})</span>
+                  <span>Check ({sheetStatus.missingCount} missing)</span>
                 </button>
               )}
             </div>
@@ -1534,9 +1534,9 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         type="button"
         aria-label={
           orbPhase === 'recording'
-            ? 'Sustabdyti įrašymą ir vykdyti'
+            ? 'Stop recording and run'
             : orbPhase === 'grafting'
-              ? 'Sustabdyti Denzel'
+              ? 'Stop Denzel'
               : orbPhase === 'sorted'
                 ? 'Denzel sorted'
                 : 'Denzel AI'

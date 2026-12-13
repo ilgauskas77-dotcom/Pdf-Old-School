@@ -2,8 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Brain,
   AlertTriangle,
+  CalendarRange,
   Check,
   CheckCircle2,
+  Clock,
+  Copy,
   Eye,
   GraduationCap,
   Keyboard,
@@ -16,6 +19,7 @@ import {
   Share2,
   Square,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   DENZEL_BRAIN_UPDATED_EVENT,
@@ -701,6 +705,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const [memory, setMemory] = useState<string[]>(() => loadDenzelMemoryList());
   const [audioLevels, setAudioLevels] = useState<number[]>(DEFAULT_AUDIO_LEVELS);
   const [typePromptOpen, setTypePromptOpen] = useState(false);
+  const [quickFillOpen, setQuickFillOpen] = useState(false);
   const [typeDraft, setTypeDraft] = useState('');
   const [keyboardOffset, setKeyboardOffset] = useState(0);
   const [fixOpen, setFixOpen] = useState(false);
@@ -923,6 +928,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       cancelVoiceHoldTimer();
       isHoldActiveRef.current = false;
       setTypePromptOpen(false);
+      setQuickFillOpen(false);
       if (phaseRef.current === 'recording') {
         cancelActiveRecording();
       }
@@ -969,19 +975,21 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   };
 
   useEffect(() => {
-    if (!resultToast && !typePromptOpen) return;
+    if (!resultToast && !typePromptOpen && !quickFillOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setResultToast(null);
         setTypePromptOpen(false);
+        setQuickFillOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [resultToast, typePromptOpen]);
+  }, [resultToast, typePromptOpen, quickFillOpen]);
 
   const showToast = (nextToast: ResultToastState, autoDismissMs?: number) => {
     clearTimers();
+    setQuickFillOpen(false);
     setFixOpen(false);
     setFixSavedMsg('');
     setFixWrong(nextToast.defaultWrongHint || nextToast.transcript || '');
@@ -1004,6 +1012,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const openQuietTypePrompt = () => {
     clearTimers();
     setResultToast(null);
+    setQuickFillOpen(false);
     setTypePromptOpen(true);
   };
 
@@ -1383,6 +1392,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       return;
     }
     setTypePromptOpen(false);
+    setQuickFillOpen(false);
     if (cooldownSecondsRef.current > 0) {
       isHoldActiveRef.current = false;
       hapticTap(25);
@@ -1409,13 +1419,14 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       showToast({
         id: Date.now(),
         title: 'Mic not supported',
-        reply: 'This browser does not support voice recording. Tap Denzel to type instead.',
+        reply: 'This browser does not support voice recording. Use Reply below to type instead.',
         changes: [],
         conflicts: [],
         conflictStatus: 'kept',
         action: 'none',
         canUndo: false,
         isError: true,
+        isChat: true,
       });
       return;
     }
@@ -1582,10 +1593,82 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     hapticTap(14);
   };
 
+  const handleQuickFillWeek = (longWeek: boolean) => {
+    const days = sheetRef.current.days.map((row, idx) => {
+      if (longWeek) {
+        const start = '07:00';
+        const finish = '19:00';
+        return {
+          ...row,
+          start,
+          finish,
+          lodge: '£50',
+          hours: calculatePaperDayHours(start, finish),
+        };
+      }
+      if (idx >= 5) {
+        return blankPaperRow();
+      }
+      const start = '07:00';
+      const finish = idx < 4 ? '19:00' : '16:30';
+      const lodge = idx < 4 ? '£50' : '';
+      return {
+        ...row,
+        start,
+        finish,
+        lodge,
+        hours: calculatePaperDayHours(start, finish),
+      };
+    });
+    onUpdateSheet({ ...sheetRef.current, totalLodge: '', totalHours: '', days });
+    setQuickFillOpen(false);
+    setOrbPhase('sorted');
+    hapticTap(14);
+  };
+
+  const handleQuickCopyLastWeek = () => {
+    const saved = lastSavedWeekRef.current;
+    if (!saved) return;
+    const cur = sheetRef.current;
+    onUpdateSheet({
+      ...cur,
+      employee: cur.employee.trim() || saved.employee,
+      foreman: cur.foreman.trim() || saved.foreman,
+      totalLodge: '',
+      totalHours: '',
+      days: saved.days.map((d) => ({ ...d })),
+    });
+    setQuickFillOpen(false);
+    setOrbPhase('sorted');
+    hapticTap(14);
+  };
+
+  const handleQuickFillContinuedPm = () => {
+    const cur = sheetRef.current;
+    let updatedAny = false;
+    const days = cur.days.map((row) => {
+      if (row.amWork.trim() && !row.pmWork.trim()) {
+        updatedAny = true;
+        return { ...row, pmWork: 'Continued with the morning’s work.' };
+      }
+      return row;
+    });
+    if (!updatedAny) {
+      setQuickFillOpen(false);
+      return;
+    }
+    onUpdateSheet({ ...cur, days });
+    setQuickFillOpen(false);
+    setOrbPhase('sorted');
+    hapticTap(14);
+  };
+
   const handleOrbTap = () => {
     if (orbPhase === 'idle' || orbPhase === 'sorted') {
       hapticTap(10);
-      openQuietTypePrompt();
+      setResultToast(null);
+      setTypePromptOpen(false);
+      setQuickFillOpen((prev) => !prev);
       return;
     }
     if (orbPhase === 'recording') {
@@ -1631,6 +1714,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const vw = typeof window !== 'undefined' ? window.innerWidth : 360;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 760;
   const openOnLeft = pos.x + ORB_SIZE / 2 > vw / 2;
+  const emptyPmCount = sheet.days.filter((r) => r.amWork.trim() && !r.pmWork.trim()).length;
   const toastPositionStyle: React.CSSProperties =
     pos.y > 190
       ? { bottom: `${Math.max(128, vh - pos.y + 12)}px` }
@@ -1638,14 +1722,14 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
 
   return (
     <>
-      {/* Release hint / fallback Stop button while holding mic to dictate */}
+      {/* Release hint / fallback Stop button while holding enlarged mic to dictate */}
       {orbPhase === 'recording' && (
         <div
           style={{
             top: `${Math.max(TOP_SAFE, pos.y + 9)}px`,
             ...(openOnLeft
-              ? { right: `${Math.max(10, vw - pos.x + 8)}px` }
-              : { left: `${Math.max(10, pos.x + ORB_SIZE + 8)}px` }),
+              ? { right: `${Math.max(10, vw - pos.x + 22)}px` }
+              : { left: `${Math.max(10, pos.x + ORB_SIZE + 22)}px` }),
           }}
           className="fixed z-40"
         >
@@ -2049,18 +2133,114 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         </form>
       )}
 
-      {/* Draggable Multifunctional Denzel Orb (Tap: Type · Hold & release: Push-to-talk Voice · Drag: Move) */}
+      {/* Quick Fill Thumb Popover (Short Tap on Denzel Orb) */}
+      {quickFillOpen && orbPhase !== 'recording' && orbPhase !== 'grafting' && (
+        <>
+          <div
+            aria-hidden="true"
+            onClick={() => setQuickFillOpen(false)}
+            className="fixed inset-0 z-[38]"
+          />
+          <div
+            role="dialog"
+            aria-label="Quick fill menu"
+            style={toastPositionStyle}
+            className="fixed inset-x-3 sm:left-auto sm:right-4 sm:w-[330px] z-40 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-3 space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Zap className="w-3.5 h-3.5 text-[#162d4b] dark:text-amber-400 shrink-0" />
+                <span className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                  Quick Fill
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQuickFillOpen(false)}
+                aria-label="Close quick fill"
+                className="min-h-[28px] min-w-[28px] -mr-1 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-800 dark:text-slate-300 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => handleQuickFillWeek(false)}
+                className="min-h-[52px] px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-left flex flex-col justify-center gap-0.5 cursor-pointer active:scale-[0.98] transition-transform"
+              >
+                <span className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1">
+                  <Clock className="w-3 h-3 text-[#162d4b] dark:text-amber-400 shrink-0" />
+                  <span>Standard Week</span>
+                </span>
+                <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                  Mon–Fri · 51.5h + £200
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleQuickFillWeek(true)}
+                className="min-h-[52px] px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-left flex flex-col justify-center gap-0.5 cursor-pointer active:scale-[0.98] transition-transform"
+              >
+                <span className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1">
+                  <CalendarRange className="w-3 h-3 text-[#162d4b] dark:text-amber-400 shrink-0" />
+                  <span>Long Week</span>
+                </span>
+                <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                  Mon–Sun · 77h + £350
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!lastSavedWeek}
+                onClick={handleQuickCopyLastWeek}
+                className="min-h-[52px] px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-45 disabled:cursor-not-allowed text-left flex flex-col justify-center gap-0.5 cursor-pointer active:scale-[0.98] transition-transform"
+              >
+                <span className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1">
+                  <Copy className="w-3 h-3 text-[#162d4b] dark:text-amber-400 shrink-0" />
+                  <span>Copy Last Week</span>
+                </span>
+                <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 truncate">
+                  {lastSavedWeek ? 'Reuse saved days' : 'No saved week yet'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={emptyPmCount === 0}
+                onClick={handleQuickFillContinuedPm}
+                className="min-h-[52px] px-2.5 py-2 rounded-xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/60 dark:bg-emerald-950/25 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/40 disabled:opacity-45 disabled:cursor-not-allowed text-left flex flex-col justify-center gap-0.5 cursor-pointer active:scale-[0.98] transition-transform"
+              >
+                <span className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200 flex items-center gap-1">
+                  <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>Fill Empty PM</span>
+                </span>
+                <span className="text-[10px] font-semibold text-emerald-700/80 dark:text-emerald-300/80 truncate">
+                  {emptyPmCount > 0
+                    ? `Continued... (${emptyPmCount}d)`
+                    : 'No empty PM after AM'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Draggable Multifunctional Denzel Orb (Tap: Quick Fill · Hold & release: Enlarged Push-to-talk · Drag: Move) */}
       <button
         type="button"
-        title="Tap to type · Hold to speak (release to send) · Drag to move"
+        title="Tap for Quick Fill · Hold to speak (release to send) · Drag to move"
         aria-label={
           orbPhase === 'recording'
             ? 'Release to stop recording and analyze'
             : orbPhase === 'grafting'
               ? 'Stop Denzel'
               : orbPhase === 'sorted'
-                ? 'Denzel sorted — hold to speak or tap to type'
-                : 'Hold to speak or tap to type'
+                ? 'Denzel sorted — hold to speak or tap for Quick Fill'
+                : 'Hold to speak or tap for Quick Fill'
         }
         onPointerDown={(e) => {
           if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -2086,7 +2266,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                 suppressNextClickRef.current = true;
                 void startRecording();
               }
-            }, 230);
+            }, 200);
           }
           try {
             e.currentTarget.setPointerCapture(e.pointerId);
@@ -2160,25 +2340,37 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           e.preventDefault();
         }}
         style={{
-          transform: `translate3d(${pos.x}px, ${pos.y}px, 0)`,
+          transform: `translate3d(${pos.x}px, ${pos.y}px, 0) scale(${
+            orbPhase === 'recording' ? 1.52 : 1
+          })`,
           width: `${ORB_SIZE}px`,
           height: `${ORB_SIZE}px`,
         }}
-        className={`fixed top-0 left-0 z-40 rounded-full border-2 flex flex-col items-center justify-center touch-none select-none cursor-grab active:cursor-grabbing ${
+        className={`fixed top-0 left-0 origin-center rounded-full border-2 flex flex-col items-center justify-center touch-none select-none cursor-grab active:cursor-grabbing ${
           orbPhase === 'recording'
-            ? 'bg-rose-600 text-white border-rose-200 ring-4 ring-rose-500/40'
+            ? 'z-50 bg-rose-600 text-white border-rose-100 ring-8 ring-rose-500/35'
             : cooldownSeconds > 0
-              ? 'bg-rose-700 text-white border-rose-200 ring-4 ring-rose-500/45'
+              ? 'z-40 bg-rose-700 text-white border-rose-200 ring-4 ring-rose-500/45'
               : orbPhase === 'sorted'
-                ? 'bg-emerald-600 text-white border-white/95 ring-4 ring-emerald-400/35'
+                ? 'z-40 bg-emerald-600 text-white border-white/95 ring-4 ring-emerald-400/35'
                 : orbPhase === 'grafting'
-                  ? 'bg-[#162d4b] text-white border-rose-300/90 ring-4 ring-rose-500/35'
-                  : 'bg-[#162d4b] hover:bg-[#1e3d66] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 border-white/90 dark:border-slate-900'
-        } ${dragging ? 'shadow-2xl' : 'shadow-xl transition-colors duration-150'}`}
+                  ? 'z-40 bg-[#162d4b] text-white border-rose-300/90 ring-4 ring-rose-500/35'
+                  : 'z-40 bg-[#162d4b] hover:bg-[#1e3d66] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 border-white/90 dark:border-slate-900'
+        } ${
+          dragging && orbPhase !== 'recording'
+            ? 'shadow-2xl'
+            : 'shadow-2xl transition-[transform,background-color,border-color,box-shadow] duration-150 ease-out'
+        }`}
       >
+        {orbPhase === 'recording' && (
+          <span
+            aria-hidden="true"
+            className="absolute -inset-2 rounded-full bg-rose-500/30 animate-ping pointer-events-none"
+          />
+        )}
         <div
           aria-hidden="true"
-          className="h-[22px] w-full flex items-center justify-center pointer-events-none shrink-0"
+          className="relative h-[22px] w-full flex items-center justify-center pointer-events-none shrink-0"
         >
           {orbPhase === 'recording' ? (
             <div className="flex items-center justify-center gap-[3px] h-[18px]">
@@ -2200,7 +2392,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             <Mic className="w-[18px] h-[18px]" />
           )}
         </div>
-        <span className="h-[12px] w-full flex items-center justify-center text-[9px] font-extrabold tabular-nums leading-none tracking-tight mt-0.5 pointer-events-none shrink-0">
+        <span className="relative h-[12px] w-full flex items-center justify-center text-[9px] font-extrabold tabular-nums leading-none tracking-tight mt-0.5 pointer-events-none shrink-0">
           {orbPhase === 'recording'
             ? formatTimer(recordSeconds)
             : cooldownSeconds > 0

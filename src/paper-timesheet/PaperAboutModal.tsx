@@ -89,12 +89,12 @@ export const PaperAboutModal: React.FC<PaperAboutModalProps> = ({ open, onClose 
                 <strong>Foreman signature</strong>.
               </li>
               <li>
-                <strong>Denzel (AI Voice &amp; Type):</strong> Drag the floating{' '}
+                <strong>Denzel (AI Voice &amp; Quick Fill):</strong> Drag the floating{' '}
                 <strong>Denzel</strong> button anywhere on screen.{' '}
                 <strong>Hold Denzel</strong> while speaking and <strong>release</strong> to stop
-                the mic and apply, or <strong>tap briefly</strong> to open the typing bar. Tap{' '}
-                <strong>Fix &amp; Learn</strong> (or edit any field) to teach Denzel your names,
-                sites, and corrections permanently.
+                the mic and apply, or <strong>tap briefly</strong> to open the{' '}
+                <strong>Quick Fill</strong> menu (Standard Week, Long Week, Copy Last Week &amp;
+                Fill Empty PM).
               </li>
             </ul>
           </section>

@@ -35,7 +35,7 @@ const TOP_SAFE = 58;
 const FALLBACK_BOTTOM_SAFE = 122;
 const EDGE_MARGIN = 18;
 
-type OrbPhase = 'idle' | 'recording' | 'grafting' | 'sorted';
+type OrbPhase = 'idle' | 'recording' | 'grafting' | 'sorted' | 'repeat';
 
 interface OrbPosition {
   x: number;
@@ -178,7 +178,7 @@ function mergeDenzelMemory(
   return { next: next.slice(0, 20), changed };
 }
 
-type AssistantActionType = 'none' | 'check' | 'share' | 'preview';
+type AssistantActionType = 'none' | 'check' | 'share' | 'preview' | 'signature';
 
 interface AssistantDayUpdate {
   dayIndex: number;
@@ -195,6 +195,7 @@ interface AssistantDayUpdate {
 }
 
 interface AssistantApiResponse {
+  understood?: boolean;
   reply?: string;
   action?: AssistantActionType;
   memorySave?: string[];
@@ -250,6 +251,7 @@ export interface PaperDenzelAssistantProps {
   onOpenCheck: () => void;
   onSharePdf: () => void;
   onPreviewPdf: () => void;
+  onOpenSignature: () => void;
 }
 
 const DAY_FIELD_SHORT_LABELS: Record<keyof PaperDayRow, string> = {
@@ -541,6 +543,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   onOpenCheck,
   onSharePdf,
   onPreviewPdf,
+  onOpenSignature,
 }) => {
   const [pos, setPos] = useState<OrbPosition>(() => loadInitialOrbPosition());
   const [dragging, setDragging] = useState(false);
@@ -789,13 +792,21 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       }
 
       const action: AssistantActionType =
-        data.action === 'check' || data.action === 'share' || data.action === 'preview'
+        data.action === 'check' ||
+        data.action === 'share' ||
+        data.action === 'preview' ||
+        data.action === 'signature'
           ? data.action
           : 'none';
 
       const replyText = data.reply || 'Sorted, bab!';
       clearTimers();
       hapticTap(16);
+
+      const hasDayUpdates = Array.isArray(data.dayUpdates) && data.dayUpdates.length > 0;
+      const hasAnyIntent =
+        action !== 'none' || changed || memDiff.changed || conflicts.length > 0 || hasDayUpdates;
+      const wasUnderstood = data.understood !== false && hasAnyIntent;
 
       if (conflicts.length > 0) {
         setOrbPhase('idle');
@@ -809,6 +820,12 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           action,
           canUndo: changed,
         });
+      } else if (!wasUnderstood) {
+        setResultToast(null);
+        setOrbPhase('repeat');
+        sortedResetTimerRef.current = window.setTimeout(() => {
+          setOrbPhase((cur) => (cur === 'repeat' ? 'idle' : cur));
+        }, 2200);
       } else {
         setResultToast(null);
         setOrbPhase('sorted');
@@ -816,7 +833,9 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           setOrbPhase((cur) => (cur === 'sorted' ? 'idle' : cur));
         }, 2000);
 
-        if (action === 'preview') {
+        if (action === 'signature') {
+          onOpenSignature();
+        } else if (action === 'preview') {
           onPreviewPdf();
         } else if (action === 'share') {
           onSharePdf();
@@ -1011,7 +1030,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   };
 
   const handleOrbTap = () => {
-    if (orbPhase === 'idle' || orbPhase === 'sorted') {
+    if (orbPhase === 'idle' || orbPhase === 'sorted' || orbPhase === 'repeat') {
       void startRecording();
       return;
     }
@@ -1273,7 +1292,9 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
               ? 'Sustabdyti Denzel'
               : orbPhase === 'sorted'
                 ? 'Denzel sorted'
-                : 'Denzel AI'
+                : orbPhase === 'repeat'
+                  ? 'Repeat please'
+                  : 'Denzel AI'
         }
         onPointerDown={(e) => {
           if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -1351,9 +1372,11 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             ? 'bg-rose-600 text-white border-rose-200 ring-4 ring-rose-500/40'
             : orbPhase === 'sorted'
               ? 'bg-emerald-600 text-white border-white/95 ring-4 ring-emerald-400/35'
-              : orbPhase === 'grafting'
-                ? 'bg-[#162d4b] text-white border-rose-300/90 ring-4 ring-rose-500/35'
-                : 'bg-[#162d4b] hover:bg-[#1e3d66] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 border-white/90 dark:border-slate-900'
+              : orbPhase === 'repeat'
+                ? 'bg-amber-500 text-slate-950 border-white/95 ring-4 ring-amber-400/45'
+                : orbPhase === 'grafting'
+                  ? 'bg-[#162d4b] text-white border-rose-300/90 ring-4 ring-rose-500/35'
+                  : 'bg-[#162d4b] hover:bg-[#1e3d66] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 border-white/90 dark:border-slate-900'
         } ${dragging ? 'shadow-2xl' : 'shadow-xl transition-colors duration-150'}`}
       >
         <div
@@ -1370,6 +1393,8 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             <Square className="w-[16px] h-[16px] fill-rose-400 text-rose-400" />
           ) : orbPhase === 'sorted' ? (
             <Check className="w-[21px] h-[21px] stroke-[2.75]" />
+          ) : orbPhase === 'repeat' ? (
+            <RotateCcw className="w-[18px] h-[18px] stroke-[2.5]" />
           ) : (
             <Mic className="w-[18px] h-[18px]" />
           )}
@@ -1381,7 +1406,9 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
               ? 'Stop'
               : orbPhase === 'sorted'
                 ? 'Sorted'
-                : 'Denzel'}
+                : orbPhase === 'repeat'
+                  ? 'Repeat'
+                  : 'Denzel'}
         </span>
       </button>
     </>

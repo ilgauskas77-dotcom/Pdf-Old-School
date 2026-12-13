@@ -151,10 +151,26 @@ function normalizeSiteLocation(raw: string): string {
   return normalizeStoreCasing(single).slice(0, 180);
 }
 
+function hasRowActivity(row: IncomingDayRow | undefined): boolean {
+  if (!row) return false;
+  return Boolean(
+    sanitizeShortString(row.start, 16) ||
+      sanitizeShortString(row.finish, 16) ||
+      sanitizeShortString(row.hours, 16) ||
+      sanitizeShortString(row.amWork, 350) ||
+      sanitizeShortString(row.pmWork, 350)
+  );
+}
+
 function normalizeDayUpdates(
-  dayUpdates: unknown[]
+  dayUpdates: unknown[],
+  sheetRaw: unknown
 ): Record<string, unknown>[] {
-  return dayUpdates
+  const sheetObj =
+    sheetRaw && typeof sheetRaw === 'object' ? (sheetRaw as Record<string, unknown>) : {};
+  const existingDays = Array.isArray(sheetObj.days) ? sheetObj.days : [];
+
+  const normalized = dayUpdates
     .filter((u): u is Record<string, unknown> => Boolean(u && typeof u === 'object'))
     .map((item) => {
       const nextItem = { ...item };
@@ -163,6 +179,35 @@ function normalizeDayUpdates(
       }
       return nextItem;
     });
+
+  // Prevent week-wide site/work prompts from leaking onto blank Sat (5) & Sun (6)
+  const coversWeekdays = [0, 1, 2, 3, 4].every((idx) =>
+    normalized.some((u) => Math.trunc(Number(u.dayIndex)) === idx)
+  );
+  if (coversWeekdays) {
+    return normalized.filter((item) => {
+      const idx = typeof item.dayIndex === 'number' ? Math.trunc(item.dayIndex) : -1;
+      if (idx !== 5 && idx !== 6) return true;
+      const existingRow = (existingDays[idx] && typeof existingDays[idx] === 'object'
+        ? existingDays[idx]
+        : undefined) as IncomingDayRow | undefined;
+      const incomingHasTimeOrWork = Boolean(
+        sanitizeShortString(item.start, 16) ||
+          sanitizeShortString(item.finish, 16) ||
+          sanitizeShortString(item.hours, 16) ||
+          sanitizeShortString(item.amWork, 350) ||
+          sanitizeShortString(item.pmWork, 350) ||
+          item.clearDay ||
+          item.clearJobs
+      );
+      if (incomingHasTimeOrWork || hasRowActivity(existingRow)) {
+        return true;
+      }
+      return false;
+    });
+  }
+
+  return normalized;
 }
 
 function extractErrorDetails(err: unknown): { status: number; message: string } {
@@ -315,24 +360,26 @@ Listen to the attached voice clip (or text) in Lithuanian, English, or mixed sit
 RULES:
 1. Weekdays: 0=Mon, 1=Tue, 2=Wed, 3=Thu, 4=Fri, 5=Sat, 6=Sun.
 2. SITE BOX (location): Main clients are Spar, Iceland, Cognita (or any named site). ALWAYS include the UK/England city/town in standard English spelling on Line 1 (convert Lithuanian endings e.g. Hule->Hull, Lidse->Leeds, Jorke->York, Londone->London, Mančesteryje->Manchester -> "Iceland Hull", "Spar Leeds", "Cognita York"). If a job number (typically 4 digits e.g. 5620, 2056) is spoken, put it on Line 2 (\\n) as "Job No: 5620" (e.g. "Iceland Hull\\nJob No: 5620"). No trailing period on location, and never drop spoken city or job number to match a bare preset.
-3. WORK BOXES (amWork, pmWork): crisp, clean UK shopfitting English ending with a period (e.g. "Fitted doors and ironmongery."). Match saved task names when fitting. NEVER put slang inside PDF fields.
-4. WORK AM / PM RULES:
+3. MATCH WORKED DAYS: When filling site (location) or work across "the week / all days / visom dienom", inspect "Current sheet"! Fill ONLY the days that already have times/hours filled (e.g. if 5 days Mon-Fri 0..4 have times and Sat-Sun 5..6 are blank, fill ONLY 0..4; if 3 days have times, fill those 3 days; if 7 days have times, fill all 7; if 0 days have times yet, default week-wide site to Mon-Fri 0..4). NEVER add site onto blank Sat (5) or Sun (6) unless Sat/Sun have times on the sheet or the user explicitly asks for Sat/Sun/"7 days"/"long week".
+4. WORK BOXES (amWork, pmWork): crisp, clean UK shopfitting English ending with a period (e.g. "Fitted doors and ironmongery."). Match saved task names when fitting. NEVER put slang inside PDF fields.
+5. WORK AM / PM RULES:
    - Whole-day work OR AM-only work ("pirmadienį dariau...", "pirmadienis AM...") when no separate PM task is given: put the English task in "amWork" AND set "pmWork" to "Continued with the morning’s work." (unless two distinct tasks were given for AM and PM).
    - PM-only work ("pirmadienis PM...", "popiet...", "after break..."): put ONLY "pmWork" and OMIT "amWork" completely — NEVER invent, fill, or alter "amWork" when only PM was mentioned (leave AM blank if blank, or keep existing AM text untouched).
-5. WEEK TEMPLATES (TIMES & LODGE ONLY — NEVER invent or fill amWork, pmWork, or location unless explicitly spoken in this command!):
+6. WEEK TEMPLATES (TIMES & LODGE ONLY — NEVER invent or fill amWork, pmWork, or location unless explicitly spoken in this command!):
    - "Standartinė / 5 dienų / standard week" (dayIndex 0..4): Mon-Thu (0..3) start="07:00", finish="19:00", hours="11h", lodge="£50"; Fri (4) start="07:00", finish="16:30", hours="8.5h", lodge="" (NO lodge on Friday; Sat-Sun off). Leave location, amWork, pmWork omitted unless explicitly spoken.
    - "Ilga / 7 dienų / long week" (dayIndex 0..6): Mon-Sun (0..6) start="07:00", finish="19:00", hours="11h", lodge="£50" on all 7 days (77h & £350 total). Leave location, amWork, pmWork omitted unless explicitly spoken.
    - Week date shifts: headerUpdates.weekOffset (0..-3).
-6. COPY / NO GUESSING: For copy/repeat commands ("kopijuok...", "tas pats kaip...", "pildyk kaip praeitą savaitę"), read from "Current sheet" or "Last saved week" and copy those days. Otherwise NEVER invent times, lodge, site, amWork, or pmWork if unmentioned.
-7. OVERWRITE: overwriteConfirmed=true ONLY if explicitly told to change/replace/overwrite; else false.
-8. TIMES/LODGE: 24h HH:MM. Lodge as "£50".
-9. MEMORY: "Atsimink/remember" -> memorySave; "pamiršk/forget" -> memoryForget.
-10. ACTIONS: "check" (patikrink/missing), "share" (siųsk PDF), "preview" (peržiūrėti PDF), else "none".
-11. REPLY: 1-2 short, funny Brummie street-slang sentences ("Alright bab", "our kid", "bostin'", "proper grafting", "sorted"). Use colloquial Lithuanian + Brummie slang if user spoke Lithuanian, or pure Brummie English if English.`;
+7. COPY / NO GUESSING: For copy/repeat commands ("kopijuok...", "tas pats kaip...", "pildyk kaip praeitą savaitę"), read from "Current sheet" or "Last saved week" and copy those days. Otherwise NEVER invent times, lodge, site, amWork, or pmWork if unmentioned.
+8. OVERWRITE: overwriteConfirmed=true ONLY if explicitly told to change/replace/overwrite; else false.
+9. TIMES/LODGE: 24h HH:MM. Lodge as "£50".
+10. MEMORY: "Atsimink/remember" -> memorySave; "pamiršk/forget" -> memoryForget.
+11. ACTIONS: "check" (patikrink/missing), "share" (siųsk PDF), "preview" (peržiūrėti PDF), "signature" (parašas/signature please/open signature pad), else "none".
+12. UNDERSTOOD & REPLY: Set understood=true ONLY if you understood a clear timesheet/app command or question and emitted matching updates/action/memory. If the speech is unclear, noise, gibberish ("bla bla bla"), or unsupported, set understood=false, dayUpdates=[], action="none", and reply asking to repeat ("Repeat please, bab!"). Keep reply 1-2 short Brummie slang sentences.`;
 
       const parseSchema = {
         type: Type.OBJECT,
         properties: {
+          understood: { type: Type.BOOLEAN },
           reply: { type: Type.STRING },
           action: { type: Type.STRING },
           memorySave: { type: Type.ARRAY, items: { type: Type.STRING } },
@@ -379,7 +426,7 @@ RULES:
             },
           },
         },
-        required: ['reply', 'dayUpdates'],
+        required: ['understood', 'reply', 'dayUpdates'],
       };
 
       const parts: Array<{ inlineData: { mimeType: string; data: string } } | { text: string }> =
@@ -410,16 +457,21 @@ RULES:
       const rawJson = (parseResponse.text ?? '{}').trim();
       const parsed = JSON.parse(rawJson || '{}') as Record<string, unknown>;
       const fixedUpdates = normalizeDayUpdates(
-        Array.isArray(parsed.dayUpdates) ? parsed.dayUpdates : []
+        Array.isArray(parsed.dayUpdates) ? parsed.dayUpdates : [],
+        body.sheet
       );
 
       const rawAction = typeof parsed.action === 'string' ? parsed.action.trim().toLowerCase() : 'none';
       const action =
-        rawAction === 'check' || rawAction === 'share' || rawAction === 'preview'
+        rawAction === 'check' ||
+        rawAction === 'share' ||
+        rawAction === 'preview' ||
+        rawAction === 'signature'
           ? rawAction
           : 'none';
 
       res.json({
+        understood: typeof parsed.understood === 'boolean' ? parsed.understood : true,
         reply: typeof parsed.reply === 'string' ? parsed.reply : 'Sorted, bab!',
         action,
         memorySave: Array.isArray(parsed.memorySave)

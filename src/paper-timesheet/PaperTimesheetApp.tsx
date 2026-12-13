@@ -2560,6 +2560,11 @@ export const PaperTimesheetApp: React.FC = () => {
         }}
         onSharePdf={() => void handlePdfAction('send')}
         onPreviewPdf={() => void handlePdfAction('preview')}
+        onOpenSignature={() => {
+          setToolsOpen(false);
+          setCheckOpen(false);
+          setSignatureOpen(true);
+        }}
       />
     </div>
   );

@@ -1714,7 +1714,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       stream.getTracks().forEach((track) => track.stop());
       micPermissionGrantedRef.current = true;
-      clearHoldHint();
+      showHoldToSpeakHint();
     } catch {
       micPermissionGrantedRef.current = false;
       clearHoldHint();
@@ -1816,7 +1816,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         </div>
       )}
 
-      {/* Thinking Pill + Interactive Stop Button ("Denzel grafting" + Stop) */}
+      {/* Thinking Pill + Cancel X Button */}
       {orbPhase === 'grafting' && (
         <div
           style={{
@@ -1825,18 +1825,17 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
               ? { right: `${Math.max(10, vw - pos.x + 8)}px` }
               : { left: `${Math.max(10, pos.x + ORB_SIZE + 8)}px` }),
           }}
-          className="fixed z-40 h-[40px] px-1 pl-3 rounded-full bg-[#162d4b] dark:bg-slate-900 text-white border border-white/20 dark:border-slate-700 shadow-2xl inline-flex items-center gap-2 whitespace-nowrap"
+          className="fixed z-40 h-[40px] px-1 pl-3 rounded-full bg-[#162d4b] dark:bg-slate-900 text-white border border-white/20 dark:border-slate-700 shadow-2xl inline-flex items-center gap-1.5 whitespace-nowrap"
         >
           <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
           <span className="text-xs font-extrabold">Denzel grafting</span>
           <button
             type="button"
             onClick={stopThinkingRequest}
-            aria-label="Stop Denzel"
-            className="h-[32px] px-2.5 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+            aria-label="Cancel Denzel"
+            className="w-[30px] h-[30px] rounded-full text-white/75 hover:text-white hover:bg-white/15 inline-flex items-center justify-center cursor-pointer transition-colors"
           >
-            <Square className="w-3 h-3 fill-current" />
-            <span>Stop</span>
+            <X className="w-4 h-4" />
           </button>
         </div>
       )}
@@ -2225,7 +2224,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           orbPhase === 'recording'
             ? 'Release to stop recording and analyze'
             : orbPhase === 'grafting'
-              ? 'Stop Denzel'
+              ? 'Cancel Denzel'
               : orbPhase === 'sorted'
                 ? 'Denzel sorted — hold to speak'
                 : 'Hold to speak or tap to allow microphone'
@@ -2373,7 +2372,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           ) : cooldownSeconds > 0 ? (
             <AlertTriangle className="w-[18px] h-[18px]" />
           ) : orbPhase === 'grafting' ? (
-            <Square className="w-[16px] h-[16px] fill-rose-400 text-rose-400" />
+            <X className="w-[20px] h-[20px] text-white stroke-[2.5]" />
           ) : orbPhase === 'sorted' ? (
             <Check className="w-[21px] h-[21px] stroke-[2.75]" />
           ) : (
@@ -2385,11 +2384,9 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             ? formatTimer(recordSeconds)
             : cooldownSeconds > 0
               ? `${cooldownSeconds}s`
-              : orbPhase === 'grafting'
-                ? 'Stop'
-                : orbPhase === 'sorted'
-                  ? 'Sorted'
-                  : 'Denzel'}
+              : orbPhase === 'sorted'
+                ? 'Sorted'
+                : 'Denzel'}
         </span>
       </button>
     </>

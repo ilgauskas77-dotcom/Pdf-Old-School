@@ -1287,7 +1287,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
 
   return (
     <>
-      {/* Quick Cancel button while recording */}
+      {/* Quick Stop record button while recording (same action as tapping the mic orb) */}
       {orbPhase === 'recording' && (
         <div
           style={{
@@ -1300,12 +1300,14 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         >
           <button
             type="button"
-            onClick={cancelActiveRecording}
-            aria-label="Cancel recording"
-            className="min-h-[40px] px-3 rounded-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-rose-50 dark:hover:bg-rose-950/50 text-xs font-extrabold shadow-xl inline-flex items-center gap-1 cursor-pointer active:scale-95 transition-transform"
+            onClick={() => {
+              void handleStopRecordingAndRun();
+            }}
+            aria-label="Stop recording and run"
+            className="min-h-[40px] px-3 rounded-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-extrabold shadow-xl inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer active:scale-95 transition-transform"
           >
-            <X className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
-            <span>Cancel</span>
+            <Square className="w-3 h-3 fill-rose-600 text-rose-600 dark:fill-rose-400 dark:text-rose-400 shrink-0" />
+            <span>Stop record</span>
           </button>
         </div>
       )}

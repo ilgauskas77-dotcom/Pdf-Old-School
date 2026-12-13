@@ -510,10 +510,65 @@ export const onRequestPost = async (context: CfPagesContext): Promise<Response> 
     const memoryNotes = Array.isArray(body.memory)
       ? body.memory
           .filter((x): x is string => typeof x === 'string')
-          .map((x) => x.trim().slice(0, 160))
+          .map((x) => x.trim().slice(0, 180))
           .filter(Boolean)
-          .slice(0, 20)
+          .slice(0, 50)
       : [];
+
+    const correctionsList = Array.isArray(body.corrections)
+      ? body.corrections
+          .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+          .map((c) => {
+            const w = sanitizeShortString(c.wrongValue, 120);
+            const r = sanitizeShortString(c.rightValue, 120);
+            const f = sanitizeShortString(c.fieldLabel, 24);
+            return w && r ? `"${w}" -> "${r}"${f ? ` [${f}]` : ''}` : '';
+          })
+          .filter(Boolean)
+          .slice(0, 30)
+      : [];
+
+    const recentTurnsList = Array.isArray(body.recentTurns)
+      ? body.recentTurns
+          .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+          .map((t) => {
+            const role = t.role === 'denzel' ? 'Denzel' : 'User';
+            const txt = sanitizeShortString(t.text, 200);
+            const sum = sanitizeShortString(t.summary, 160);
+            if (!txt && !sum) return '';
+            return `${role}: "${txt}"${sum ? ` (${sum})` : ''}`;
+          })
+          .filter(Boolean)
+          .slice(-6)
+      : [];
+
+    const learnedObj =
+      body.learnedPatterns && typeof body.learnedPatterns === 'object'
+        ? (body.learnedPatterns as Record<string, unknown>)
+        : null;
+    const learnedParts: string[] = [];
+    if (learnedObj) {
+      if (Array.isArray(learnedObj.siteJobs) && learnedObj.siteJobs.length) {
+        const sj = learnedObj.siteJobs
+          .filter((x): x is string => typeof x === 'string')
+          .map((x) => x.trim().slice(0, 80))
+          .filter(Boolean)
+          .slice(0, 12);
+        if (sj.length) learnedParts.push(`KnownSiteJobs: ${sj.join(' | ')}`);
+      }
+      const typ = sanitizeShortString(learnedObj.typicalShift, 24);
+      if (typ) learnedParts.push(`TypicalShift: ${typ}`);
+      if (Array.isArray(learnedObj.knownForemen) && learnedObj.knownForemen.length) {
+        const kf = learnedObj.knownForemen
+          .filter((x): x is string => typeof x === 'string')
+          .map((x) => x.trim().slice(0, 40))
+          .filter(Boolean)
+          .slice(0, 6);
+        if (kf.length) learnedParts.push(`KnownForemen: ${kf.join(', ')}`);
+      }
+      const ke = sanitizeShortString(learnedObj.knownEmployee, 60);
+      if (ke) learnedParts.push(`KnownEmployee: ${ke}`);
+    }
 
     const sheetStatusObj =
       body.sheetStatus && typeof body.sheetStatus === 'object'
@@ -555,6 +610,9 @@ export const onRequestPost = async (context: CfPagesContext): Promise<Response> 
       sitePresets.length ? `Sites: ${sitePresets.join(' | ')}` : '',
       workPresets.length ? `Tasks: ${workPresets.join(' | ')}` : '',
       memoryNotes.length ? `Memory: ${memoryNotes.join(' | ')}` : '',
+      correctionsList.length ? `PastCorrections: ${correctionsList.join(' | ')}` : '',
+      learnedParts.length ? `UserHabits: ${learnedParts.join(' ; ')}` : '',
+      recentTurnsList.length ? `RecentConversation:\n  ${recentTurnsList.join('\n  ')}` : '',
       userText ? `Message: ${userText}` : 'Listen to the attached voice command and fill/update the sheet.',
     ]
       .filter(Boolean)
@@ -589,12 +647,18 @@ RULES:
      Set weekTemplate="long" AND emit dayIndex 0..6: Mon-Sun (0..6) ALL 7 days start="07:00", finish="19:00", hours="11h", lodge="£50" (MANDATORY 7x £50 lodge = £350 & 77h even if user does not say "lodge"!).
    - Otherwise set weekTemplate="none".
 8. COPY / NO GUESSING: For copy/repeat commands ("kopijuok...", "tas pats kaip...", "pildyk kaip praeitą savaitę"), read from "Current sheet" or "Last saved week" and copy those days. Otherwise NEVER invent times, lodge, site, amWork, or pmWork if unmentioned (except weekTemplate="standard"/"long" where BOTH hours and £50 lodge are ALWAYS required together).
-9. OVERWRITE: overwriteConfirmed=true ONLY if explicitly told to change/replace/overwrite; else false.
+9. OVERWRITE: overwriteConfirmed=true ONLY if explicitly told to change/replace/overwrite (or in a follow-up correction like "actually make it Thursday" / "no, change that to..."); else false.
 10. TIMES/LODGE: 24h HH:MM. Lodge as "£50".
-11. MEMORY: "Atsimink/remember" -> memorySave; "pamiršk/forget" -> memoryForget.
-12. ACTIONS: "check" (patikrink/missing), "share" (siųsk PDF), "preview" (peržiūrėti PDF), "signature" (parašas/signature please/open signature pad), else "none".
-13. INTENT TYPE, HUMOUR & REPLY (ALWAYS write "reply" strictly in English / Birmingham Brummie slang — NEVER write Lithuanian in "reply", even if the user spoke Lithuanian!):
-   - intentType="timesheet": Any clear timesheet/app command (times, site, work, names, W/C date, copy, clear, memory, or check/share/preview/signature actions). Set understood=true and a short cheeky Brummie English reply ("Sorted, bab!").
+11. MEMORY & SELF-LEARNING (CRITICAL!):
+   - "PastCorrections" shows mistakes you previously made and how the user fixed them ("wrong" -> "right"). ALWAYS obey PastCorrections and NEVER repeat the wrong mapping!
+   - "Memory" shows explicit user rules. Always apply them.
+   - "RecentConversation" shows the last few turns. If the user says a follow-up ("actually change that to Thursday", "ne, trečiadienį", "pridėk ten pat...", "keep the rest the same"), resolve which day/field they mean from RecentConversation and set overwriteConfirmed=true when correcting a previous turn.
+   - "UserHabits" shows known Site->Job No pairs and typical shift times from past weeks. If a spoken site matches a KnownSiteJobs entry and the user did not speak a job number, keep the site line clean OR note the usual Job No in sanityWarning. If a day's shift looks oddly short/early compared to TypicalShift (e.g. 07:00–09:00 instead of 19:00), emit a cheeky short Brummie sanityWarning.
+   - "Atsimink/remember" -> memorySave; "pamiršk/forget" -> memoryForget.
+12. TRANSCRIPT: ALWAYS populate "transcript" with a short, faithful transcription of what the user actually said in the audio (or typed in Message), so they can see what you heard and teach you if anything was misheard.
+13. ACTIONS: "check" (patikrink/missing), "share" (siųsk PDF), "preview" (peržiūrėti PDF), "signature" (parašas/signature please/open signature pad), else "none".
+14. INTENT TYPE, HUMOUR & REPLY (ALWAYS write "reply" strictly in English / Birmingham Brummie slang — NEVER write Lithuanian in "reply", even if the user spoke Lithuanian!):
+   - intentType="timesheet": Any clear timesheet/app command (times, site, work, names, W/C date, copy, clear, memory, follow-up fix, or check/share/preview/signature actions). Set understood=true and a short cheeky Brummie English reply ("Sorted, bab!").
    - intentType="chat": Greetings, small talk, or compliments/praise ("Hello Denzel", "Denzel, how are you?", "How is your today?", "Good luck", "Cheers mate", "Well done", "Legend", "Labas", "Ačiū", "Kaip sekasi?"). Set understood=true, dayUpdates=[], action="none". Answer in English with a fresh, witty, humorous 1-2 sentence Birmingham builder/shopfitter comeback (varying jokes about builders' tea, bacon cobs, spirit levels, hi-vis, rainy Brum, M6 traffic, etc. — never repeat the same joke!).
    - intentType="unclear": Speech is gibberish ("bla bla bla"), background noise, or unrecognized/unsupported. Set understood=false, dayUpdates=[], action="none". Reply in English with a short, cheeky, humorous Brummie "Sorry, bab..." line asking them to repeat (e.g. joking about sawdust in your ears, noisy Makita drills, or the gaffer mumbling before his tea).`;
 
@@ -604,6 +668,8 @@ RULES:
         understood: { type: 'BOOLEAN' },
         intentType: { type: 'STRING' },
         weekTemplate: { type: 'STRING' },
+        transcript: { type: 'STRING' },
+        sanityWarning: { type: 'STRING' },
         reply: { type: 'STRING' },
         action: { type: 'STRING' },
         memorySave: { type: 'ARRAY', items: { type: 'STRING' } },
@@ -709,9 +775,22 @@ RULES:
           ? 'unclear'
           : 'timesheet';
 
+    const transcript =
+      typeof parsed.transcript === 'string' && parsed.transcript.trim()
+        ? parsed.transcript.trim().slice(0, 300)
+        : userText
+          ? userText.slice(0, 300)
+          : undefined;
+    const sanityWarning =
+      typeof parsed.sanityWarning === 'string' && parsed.sanityWarning.trim()
+        ? parsed.sanityWarning.trim().slice(0, 220)
+        : undefined;
+
     return jsonResponse({
       understood: typeof parsed.understood === 'boolean' ? parsed.understood : true,
       intentType,
+      transcript,
+      sanityWarning,
       reply: typeof parsed.reply === 'string' ? parsed.reply : 'Sorted, bab!',
       action,
       memorySave: Array.isArray(parsed.memorySave)

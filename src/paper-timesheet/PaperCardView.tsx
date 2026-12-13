@@ -1,0 +1,564 @@
+import React, { useState } from 'react';
+import {
+  Briefcase,
+  Calendar,
+  Check,
+  Clock,
+  Copy,
+  Eraser,
+  MapPin,
+  PenTool,
+  Sparkles,
+} from 'lucide-react';
+import {
+  PAPER_DAYS,
+  PAPER_SHORT_DAYS,
+  blankPaperRow,
+  calculatePaperDayHours,
+  clonePaperSheet,
+  computePaperAppTotals,
+  formatHoursDisplay,
+  formatLodgeDisplay,
+  formatLodgeOnBlur,
+  formatTimeOnBlur,
+  sanitizeLodgeTyping,
+  sanitizeTimeTyping,
+} from './storage';
+import type { PaperDayRow, PaperSheetData } from './types';
+
+interface PaperCardViewProps {
+  sheet: PaperSheetData;
+  onUpdateSheetTyping: (next: PaperSheetData) => void;
+  onCommitSheet: (next: PaperSheetData) => void;
+  onFieldFocus: () => void;
+  onDayFieldFocus: (dayIndex: number, field: keyof PaperDayRow) => void;
+  onFieldBlur: () => void;
+  onOpenWeekPicker: () => void;
+  onOpenSignature: () => void;
+  onOpenSitesForDay: (dayIndex: number) => void;
+  onOpenWorksForDay: (dayIndex: number, slot: 'amWork' | 'pmWork') => void;
+}
+
+const START_CHIPS = ['07:00', '07:30', '08:00'] as const;
+const FINISH_CHIPS = ['16:30', '18:00', '19:00'] as const;
+
+export const PaperCardView: React.FC<PaperCardViewProps> = ({
+  sheet,
+  onUpdateSheetTyping,
+  onCommitSheet,
+  onFieldFocus,
+  onDayFieldFocus,
+  onFieldBlur,
+  onOpenWeekPicker,
+  onOpenSignature,
+  onOpenSitesForDay,
+  onOpenWorksForDay,
+}) => {
+  const [selectedDay, setSelectedDay] = useState<number>(() => {
+    const firstIncomplete = sheet.days.findIndex((d, idx) => {
+      if (idx >= 5) return false;
+      return !d.start.trim() || !d.finish.trim() || !d.location.trim() || !d.amWork.trim();
+    });
+    return firstIncomplete >= 0 ? firstIncomplete : 0;
+  });
+  const [copyToast, setCopyToast] = useState('');
+
+  const totals = computePaperAppTotals(sheet);
+  const row = sheet.days[selectedDay] ?? blankPaperRow();
+  const dayName = PAPER_DAYS[selectedDay] ?? 'Monday';
+
+  const showQuickCopyNote = (msg: string) => {
+    setCopyToast(msg);
+    window.setTimeout(() => {
+      setCopyToast((cur) => (cur === msg ? '' : cur));
+    }, 1800);
+  };
+
+  const setDayTime = (field: 'start' | 'finish', value: string, immediateCommit = false) => {
+    const days = sheet.days.map((r, i) => {
+      if (i !== selectedDay) return r;
+      const nextStart = field === 'start' ? value : r.start;
+      const nextFinish = field === 'finish' ? value : r.finish;
+      const nextHours = calculatePaperDayHours(nextStart, nextFinish);
+      return { ...r, [field]: value, hours: nextHours };
+    });
+    const next = { ...sheet, totalHours: '', days };
+    if (immediateCommit) {
+      onCommitSheet(next);
+    } else {
+      onUpdateSheetTyping(next);
+    }
+  };
+
+  const setDayLodge = (value: string, immediateCommit = false) => {
+    const days = sheet.days.map((r, i) => (i === selectedDay ? { ...r, lodge: value } : r));
+    const next = { ...sheet, totalLodge: '', days };
+    if (immediateCommit) {
+      onCommitSheet(next);
+    } else {
+      onUpdateSheetTyping(next);
+    }
+  };
+
+  const setDayTextField = (
+    field: 'location' | 'amWork' | 'pmWork',
+    value: string,
+    immediateCommit = false
+  ) => {
+    const days = sheet.days.map((r, i) => (i === selectedDay ? { ...r, [field]: value } : r));
+    const next = { ...sheet, days };
+    if (immediateCommit) {
+      onCommitSheet(next);
+    } else {
+      onUpdateSheetTyping(next);
+    }
+  };
+
+  const handleCopyDayToNext = () => {
+    if (selectedDay >= 6) return;
+    const next = clonePaperSheet(sheet);
+    next.days[selectedDay + 1] = { ...row };
+    next.totalHours = '';
+    next.totalLodge = '';
+    onCommitSheet(next);
+    setSelectedDay(selectedDay + 1);
+    showQuickCopyNote(`Copied to ${PAPER_SHORT_DAYS[selectedDay + 1]}`);
+  };
+
+  const handleCopySiteMonToFri = () => {
+    if (!row.location.trim()) return;
+    const next = clonePaperSheet(sheet);
+    for (let i = 0; i < 5; i++) {
+      next.days[i] = { ...next.days[i], location: row.location };
+    }
+    onCommitSheet(next);
+    showQuickCopyNote('Site copied to Mon–Fri');
+  };
+
+  const handleClearDay = () => {
+    const next = clonePaperSheet(sheet);
+    next.days[selectedDay] = blankPaperRow();
+    next.totalHours = '';
+    next.totalLodge = '';
+    onCommitSheet(next);
+  };
+
+  const dayStatus = (d: PaperDayRow, idx: number) => {
+    const hasAny = Boolean(
+      d.start.trim() ||
+        d.finish.trim() ||
+        d.lodge.trim() ||
+        d.hours.trim() ||
+        d.location.trim() ||
+        d.amWork.trim() ||
+        d.pmWork.trim()
+    );
+    if (!hasAny) return idx < 5 ? 'empty-weekday' : 'empty-weekend';
+    const complete = Boolean(
+      d.start.trim() &&
+        d.finish.trim() &&
+        d.hours.trim() &&
+        d.location.trim() &&
+        d.amWork.trim() &&
+        d.pmWork.trim()
+    );
+    return complete ? 'complete' : 'partial';
+  };
+
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto px-2.5 sm:px-4 pt-2.5 pb-24 mb-[calc(58px+env(safe-area-inset-bottom,0px))]">
+      <div className="max-w-xl mx-auto space-y-2.5">
+        {/* Compact Sheet Basics Card */}
+        <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs p-3 space-y-2">
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-0.5">
+                Employee
+              </label>
+              <input
+                type="text"
+                maxLength={80}
+                value={sheet.employee}
+                onFocus={onFieldFocus}
+                onBlur={onFieldBlur}
+                onChange={(e) => onUpdateSheetTyping({ ...sheet, employee: e.target.value })}
+                placeholder="Full name"
+                className="w-full min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 text-xs font-semibold text-slate-900 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-0.5">
+                Foreman
+              </label>
+              <input
+                type="text"
+                maxLength={80}
+                value={sheet.foreman}
+                onFocus={onFieldFocus}
+                onBlur={onFieldBlur}
+                onChange={(e) => onUpdateSheetTyping({ ...sheet, foreman: e.target.value })}
+                placeholder="Foreman name"
+                className="w-full min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 text-xs font-semibold text-slate-900 dark:text-white"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={onOpenWeekPicker}
+              className="min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 flex items-center gap-1.5 text-left cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              <Calendar className="w-3.5 h-3.5 text-[#162d4b] dark:text-amber-400 shrink-0" />
+              <span className="text-xs font-semibold truncate text-slate-800 dark:text-slate-100">
+                {sheet.weekCommencing.trim() || 'Pick Monday'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenSignature}
+              className="min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 flex items-center justify-between gap-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                <PenTool className="w-3.5 h-3.5 text-[#162d4b] dark:text-amber-400 shrink-0" />
+                <span>{sheet.signature ? 'Signed' : 'Foreman Sign'}</span>
+              </span>
+              {sheet.signature && (
+                <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              )}
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between pt-0.5 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+            <span>
+              Total:{' '}
+              <span className="text-slate-900 dark:text-white tabular-nums">
+                {formatHoursDisplay(sheet.totalHours.trim() || totals.autoHours || '0h')}
+              </span>
+              {' · '}
+              <span className="text-emerald-700 dark:text-emerald-400 tabular-nums">
+                {formatLodgeDisplay(sheet.totalLodge.trim() || totals.autoLodge || '£0')}
+              </span>
+            </span>
+            <span className="text-slate-400">{totals.workedDays}/7 days</span>
+          </div>
+        </section>
+
+        {/* Mon-Sun Quick Day Selector */}
+        <div className="grid grid-cols-7 gap-1">
+          {PAPER_SHORT_DAYS.map((short, idx) => {
+            const d = sheet.days[idx];
+            const st = dayStatus(d, idx);
+            const active = selectedDay === idx;
+            return (
+              <button
+                key={short}
+                type="button"
+                onClick={() => setSelectedDay(idx)}
+                className={`min-h-[48px] px-1 rounded-xl border flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-all ${
+                  active
+                    ? 'border-[#162d4b] bg-[#162d4b] text-white dark:border-amber-500 dark:bg-amber-500 dark:text-slate-950 shadow-sm'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                <span className="text-[11px] font-extrabold leading-none">{short}</span>
+                <span
+                  className={`text-[9px] font-bold tabular-nums leading-none ${
+                    active ? 'opacity-90' : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {d.hours.trim() || '—'}
+                </span>
+                <span
+                  className={`w-1.5 h-1.5 rounded-full mt-0.5 ${
+                    st === 'complete'
+                      ? active
+                        ? 'bg-emerald-300 dark:bg-emerald-800'
+                        : 'bg-emerald-500'
+                      : st === 'partial'
+                        ? 'bg-amber-400'
+                        : active
+                          ? 'bg-white/30 dark:bg-slate-950/30'
+                          : 'bg-slate-200 dark:bg-slate-700'
+                  }`}
+                />
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Active Day Card */}
+        <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm p-3.5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <h2 className="text-base font-extrabold text-slate-900 dark:text-white truncate">
+                {dayName}
+              </h2>
+              {row.hours.trim() && (
+                <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-xs font-extrabold tabular-nums">
+                  {row.hours}
+                </span>
+              )}
+              {copyToast && (
+                <span className="text-[11px] font-bold text-sky-700 dark:text-sky-400 truncate">
+                  {copyToast}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              {selectedDay < 6 && (
+                <button
+                  type="button"
+                  onClick={handleCopyDayToNext}
+                  className="min-h-[32px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px] font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Copy className="w-3 h-3" />
+                  <span>→ {PAPER_SHORT_DAYS[selectedDay + 1]}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleClearDay}
+                aria-label={`Clear ${dayName}`}
+                className="min-h-[32px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Eraser className="w-3 h-3" />
+                <span>Clear</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Times + Quick Chips */}
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1">
+                  <Clock className="w-3 h-3" />
+                  Start
+                </label>
+              </div>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={5}
+                value={row.start}
+                onFocus={() => onDayFieldFocus(selectedDay, 'start')}
+                onBlur={() => {
+                  onFieldBlur();
+                  const formatted = formatTimeOnBlur(row.start);
+                  if (formatted !== row.start) setDayTime('start', formatted, true);
+                }}
+                onChange={(e) => setDayTime('start', sanitizeTimeTyping(e.target.value))}
+                placeholder="07:00"
+                className="w-full min-h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-extrabold tabular-nums text-center text-slate-900 dark:text-white"
+              />
+              <div className="grid grid-cols-3 gap-1">
+                {START_CHIPS.map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => setDayTime('start', t, true)}
+                    className={`min-h-[30px] rounded-lg text-[11px] font-bold tabular-nums cursor-pointer ${
+                      row.start === t
+                        ? 'bg-[#162d4b] text-white dark:bg-amber-500 dark:text-slate-950'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1">
+                  <Clock className="w-3 h-3" />
+                  Finish
+                </label>
+              </div>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={5}
+                value={row.finish}
+                onFocus={() => onDayFieldFocus(selectedDay, 'finish')}
+                onBlur={() => {
+                  onFieldBlur();
+                  const formatted = formatTimeOnBlur(row.finish);
+                  if (formatted !== row.finish) setDayTime('finish', formatted, true);
+                }}
+                onChange={(e) => setDayTime('finish', sanitizeTimeTyping(e.target.value))}
+                placeholder="19:00"
+                className="w-full min-h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-extrabold tabular-nums text-center text-slate-900 dark:text-white"
+              />
+              <div className="grid grid-cols-3 gap-1">
+                {FINISH_CHIPS.map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => setDayTime('finish', t, true)}
+                    className={`min-h-[30px] rounded-lg text-[11px] font-bold tabular-nums cursor-pointer ${
+                      row.finish === t
+                        ? 'bg-[#162d4b] text-white dark:bg-amber-500 dark:text-slate-950'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Lodge */}
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-bold text-slate-600 dark:text-slate-300 shrink-0">
+              Lodge
+            </span>
+            <button
+              type="button"
+              onClick={() => setDayLodge(row.lodge === '£50' ? '' : '£50', true)}
+              className={`min-h-[36px] px-3 rounded-xl text-xs font-extrabold cursor-pointer ${
+                row.lodge === '£50'
+                  ? 'bg-emerald-600 text-white'
+                  : 'border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              £50
+            </button>
+            <button
+              type="button"
+              onClick={() => setDayLodge('', true)}
+              className={`min-h-[36px] px-2.5 rounded-xl text-xs font-bold cursor-pointer ${
+                !row.lodge.trim()
+                  ? 'bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900'
+                  : 'border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              None
+            </button>
+            <input
+              type="text"
+              inputMode="decimal"
+              maxLength={10}
+              value={row.lodge}
+              onFocus={() => onDayFieldFocus(selectedDay, 'lodge')}
+              onBlur={() => {
+                onFieldBlur();
+                const formatted = formatLodgeOnBlur(row.lodge);
+                if (formatted !== row.lodge) setDayLodge(formatted, true);
+              }}
+              onChange={(e) => setDayLodge(sanitizeLodgeTyping(e.target.value))}
+              placeholder="Custom £"
+              className="flex-1 min-w-0 min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold tabular-nums text-center"
+            />
+          </div>
+
+          {/* Site & Job No */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1">
+                <MapPin className="w-3.5 h-3.5 text-[#162d4b] dark:text-amber-400" />
+                Job No & Site
+              </label>
+              <div className="flex items-center gap-1.5">
+                {row.location.trim() && (
+                  <button
+                    type="button"
+                    onClick={handleCopySiteMonToFri}
+                    className="min-h-[28px] px-2 rounded-lg bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 text-[11px] font-bold cursor-pointer"
+                  >
+                    Copy Mon–Fri
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onOpenSitesForDay(selectedDay)}
+                  className="min-h-[28px] px-2.5 rounded-lg bg-[#162d4b] text-white dark:bg-amber-500 dark:text-slate-950 text-[11px] font-extrabold cursor-pointer"
+                >
+                  Pick Site
+                </button>
+              </div>
+            </div>
+            <textarea
+              rows={2}
+              maxLength={180}
+              value={row.location}
+              onFocus={() => onDayFieldFocus(selectedDay, 'location')}
+              onBlur={onFieldBlur}
+              onChange={(e) => setDayTextField('location', e.target.value)}
+              placeholder={'e.g. Iceland Hull\nJob No: 5620'}
+              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 text-xs sm:text-sm font-semibold text-slate-900 dark:text-white resize-none"
+            />
+          </div>
+
+          {/* AM Work */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1">
+                <Briefcase className="w-3.5 h-3.5 text-[#162d4b] dark:text-amber-400" />
+                Morning (AM)
+              </label>
+              <button
+                type="button"
+                onClick={() => onOpenWorksForDay(selectedDay, 'amWork')}
+                className="min-h-[28px] px-2.5 rounded-lg bg-[#162d4b] text-white dark:bg-amber-500 dark:text-slate-950 text-[11px] font-extrabold cursor-pointer"
+              >
+                Pick Work
+              </button>
+            </div>
+            <textarea
+              rows={2}
+              maxLength={350}
+              value={row.amWork}
+              onFocus={() => onDayFieldFocus(selectedDay, 'amWork')}
+              onBlur={onFieldBlur}
+              onChange={(e) => setDayTextField('amWork', e.target.value)}
+              placeholder="Morning work (07:00–13:00)"
+              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 text-xs sm:text-sm font-medium text-slate-900 dark:text-white resize-none"
+            />
+          </div>
+
+          {/* PM Work */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1">
+                <Briefcase className="w-3.5 h-3.5 text-[#162d4b] dark:text-amber-400" />
+                Afternoon (PM)
+              </label>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setDayTextField('pmWork', 'Continued with the morning’s work.', true)}
+                  className="min-h-[28px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px] font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Sparkles className="w-3 h-3 text-amber-500" />
+                  <span>Continued AM</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenWorksForDay(selectedDay, 'pmWork')}
+                  className="min-h-[28px] px-2.5 rounded-lg bg-[#162d4b] text-white dark:bg-amber-500 dark:text-slate-950 text-[11px] font-extrabold cursor-pointer"
+                >
+                  Pick Work
+                </button>
+              </div>
+            </div>
+            <textarea
+              rows={2}
+              maxLength={350}
+              value={row.pmWork}
+              onFocus={() => onDayFieldFocus(selectedDay, 'pmWork')}
+              onBlur={onFieldBlur}
+              onChange={(e) => setDayTextField('pmWork', e.target.value)}
+              placeholder="Afternoon work (13:00–19:00)"
+              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 text-xs sm:text-sm font-medium text-slate-900 dark:text-white resize-none"
+            />
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+};

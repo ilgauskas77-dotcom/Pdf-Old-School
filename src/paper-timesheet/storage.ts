@@ -1,9 +1,12 @@
 import type {
+  DenzelChatTurn,
+  DenzelCorrection,
   PaperDayRow,
   PaperMissingItem,
   PaperSavedWeek,
   PaperSheetData,
   PaperThemeMode,
+  PaperViewMode,
   PaperWorkCategory,
   PenInkColor,
 } from './types';
@@ -1336,3 +1339,242 @@ export function findNextMissingPaperWorkSlot(
     }) ?? null
   );
 }
+
+const PAPER_VIEW_MODE_KEY = 'spv-paper-app-view-mode-v1';
+export const DENZEL_MEMORY_STORAGE_KEY = 'spv-paper-app-denzel-memory-v1';
+const DENZEL_CORRECTIONS_STORAGE_KEY = 'spv-paper-app-denzel-corrections-v1';
+const DENZEL_CHAT_STORAGE_KEY = 'spv-paper-app-denzel-chat-v1';
+export const DENZEL_BRAIN_UPDATED_EVENT = 'spv-denzel-brain-updated';
+
+export function emitDenzelBrainUpdated(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent(DENZEL_BRAIN_UPDATED_EVENT));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadPaperViewMode(): PaperViewMode {
+  try {
+    const raw = localStorage.getItem(PAPER_VIEW_MODE_KEY);
+    return raw === 'cards' ? 'cards' : 'sheet';
+  } catch {
+    return 'sheet';
+  }
+}
+
+export function savePaperViewMode(mode: PaperViewMode): void {
+  try {
+    localStorage.setItem(PAPER_VIEW_MODE_KEY, mode);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function loadDenzelMemoryList(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(DENZEL_MEMORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((x): x is string => typeof x === 'string')
+      .map((x) => x.trim().slice(0, 180))
+      .filter(Boolean)
+      .slice(0, 50);
+  } catch {
+    return [];
+  }
+}
+
+export function saveDenzelMemoryList(items: string[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(DENZEL_MEMORY_STORAGE_KEY, JSON.stringify(items.slice(0, 50)));
+    emitDenzelBrainUpdated();
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function loadDenzelCorrections(): DenzelCorrection[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(DENZEL_CORRECTIONS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (x): x is DenzelCorrection =>
+          Boolean(
+            x &&
+              typeof x === 'object' &&
+              typeof (x as DenzelCorrection).wrongValue === 'string' &&
+              typeof (x as DenzelCorrection).rightValue === 'string'
+          )
+      )
+      .map((x) => ({
+        id: typeof x.id === 'string' && x.id ? x.id : `cor-${Date.now()}`,
+        wrongValue: x.wrongValue.trim().slice(0, 160),
+        rightValue: x.rightValue.trim().slice(0, 160),
+        fieldLabel: typeof x.fieldLabel === 'string' ? x.fieldLabel.trim().slice(0, 32) : 'Field',
+        createdAt: typeof x.createdAt === 'string' ? x.createdAt : new Date().toISOString(),
+        hits: typeof x.hits === 'number' && x.hits > 0 ? x.hits : 1,
+      }))
+      .filter((x) => x.wrongValue && x.rightValue)
+      .slice(0, 30);
+  } catch {
+    return [];
+  }
+}
+
+export function saveDenzelCorrections(items: DenzelCorrection[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(DENZEL_CORRECTIONS_STORAGE_KEY, JSON.stringify(items.slice(0, 30)));
+    emitDenzelBrainUpdated();
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function recordDenzelCorrection(
+  wrongValue: string,
+  rightValue: string,
+  fieldLabel: string
+): DenzelCorrection[] {
+  const wrongClean = wrongValue.trim().slice(0, 160);
+  const rightClean = rightValue.trim().slice(0, 160);
+  if (!wrongClean || !rightClean) return loadDenzelCorrections();
+  if (wrongClean.toLowerCase() === rightClean.toLowerCase()) return loadDenzelCorrections();
+
+  const current = loadDenzelCorrections();
+  const wrongLower = wrongClean.toLowerCase();
+  const existingIdx = current.findIndex(
+    (c) =>
+      c.wrongValue.toLowerCase() === wrongLower &&
+      c.fieldLabel.toLowerCase() === fieldLabel.trim().toLowerCase()
+  );
+
+  const entry: DenzelCorrection = {
+    id:
+      existingIdx >= 0
+        ? current[existingIdx].id
+        : `cor-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    wrongValue: wrongClean,
+    rightValue: rightClean,
+    fieldLabel: fieldLabel.trim().slice(0, 32) || 'Field',
+    createdAt: new Date().toISOString(),
+    hits: existingIdx >= 0 ? (current[existingIdx].hits ?? 1) + 1 : 1,
+  };
+
+  const next = [entry, ...current.filter((c) => c.id !== entry.id)].slice(0, 30);
+  saveDenzelCorrections(next);
+  return next;
+}
+
+export function loadDenzelChatHistory(): DenzelChatTurn[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(DENZEL_CHAT_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const cutoff = Date.now() - 45 * 60 * 1000;
+    return parsed
+      .filter(
+        (x): x is DenzelChatTurn =>
+          Boolean(
+            x &&
+              typeof x === 'object' &&
+              ((x as DenzelChatTurn).role === 'user' || (x as DenzelChatTurn).role === 'denzel') &&
+              typeof (x as DenzelChatTurn).text === 'string' &&
+              typeof (x as DenzelChatTurn).timestamp === 'number' &&
+              (x as DenzelChatTurn).timestamp >= cutoff
+          )
+      )
+      .slice(-8);
+  } catch {
+    return [];
+  }
+}
+
+export function appendDenzelChatTurns(turns: DenzelChatTurn[]): DenzelChatTurn[] {
+  if (typeof window === 'undefined') return [];
+  const existing = loadDenzelChatHistory();
+  const next = [...existing, ...turns].slice(-8);
+  try {
+    localStorage.setItem(DENZEL_CHAT_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+  return next;
+}
+
+export function clearDenzelChatHistory(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(DENZEL_CHAT_STORAGE_KEY);
+    emitDenzelBrainUpdated();
+  } catch {
+    // ignore
+  }
+}
+
+export function buildLearnedPatternsFromHistory(
+  history: PaperSavedWeek[],
+  currentSheet: PaperSheetData
+): {
+  siteJobs: string[];
+  typicalShift: string;
+  knownForemen: string[];
+  knownEmployee: string;
+} {
+  const siteJobsMap = new Map<string, string>();
+  const foremenSet = new Set<string>();
+  const shiftCounts = new Map<string, number>();
+  let knownEmployee = currentSheet.employee.trim();
+
+  const inspectSheet = (s: PaperSheetData) => {
+    if (!knownEmployee && s.employee.trim()) knownEmployee = s.employee.trim();
+    if (s.foreman.trim()) foremenSet.add(s.foreman.trim());
+    for (const row of s.days) {
+      if (row.start.trim() && row.finish.trim()) {
+        const key = `${row.start.trim()}-${row.finish.trim()}`;
+        shiftCounts.set(key, (shiftCounts.get(key) ?? 0) + 1);
+      }
+      if (row.location.trim()) {
+        const parsed = parseSiteValue(row.location);
+        const siteName = [parsed.store, parsed.city].filter(Boolean).join(' ').trim();
+        if (siteName && parsed.jobNo && !siteJobsMap.has(siteName.toLowerCase())) {
+          siteJobsMap.set(siteName.toLowerCase(), `${siteName} -> Job No: ${parsed.jobNo}`);
+        }
+      }
+    }
+  };
+
+  inspectSheet(currentSheet);
+  for (const wk of history.slice(0, 6)) {
+    inspectSheet(wk.sheet);
+  }
+
+  let typicalShift = '';
+  let maxCount = 0;
+  for (const [shift, cnt] of shiftCounts.entries()) {
+    if (cnt > maxCount) {
+      maxCount = cnt;
+      typicalShift = shift;
+    }
+  }
+
+  return {
+    siteJobs: Array.from(siteJobsMap.values()).slice(0, 12),
+    typicalShift: maxCount >= 2 ? typicalShift : '',
+    knownForemen: Array.from(foremenSet).slice(0, 6),
+    knownEmployee,
+  };
+}
+

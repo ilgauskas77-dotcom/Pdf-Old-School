@@ -1,7 +1,10 @@
 export { PaperTimesheetApp } from './PaperTimesheetApp';
 export { PaperAboutModal } from './PaperAboutModal';
 export { PaperBottomBar } from './PaperBottomBar';
+export { PaperCardView } from './PaperCardView';
 export { PaperCheckModal } from './PaperCheckModal';
+export { PaperDenzelBrainContent } from './PaperDenzelBrainContent';
+export { PaperTimeQuickBar } from './PaperTimeQuickBar';
 export { PaperToolsSheet } from './PaperToolsSheet';
 export { PaperWorkSitesContent } from './PaperWorkSitesContent';
 export { PaperSignatureDialog } from './PaperSignatureDialog';

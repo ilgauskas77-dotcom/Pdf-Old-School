@@ -1,7 +1,20 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Check, Info, Loader2, Trash2, WifiOff, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  FileSpreadsheet,
+  GraduationCap,
+  Info,
+  LayoutList,
+  Loader2,
+  Trash2,
+  WifiOff,
+  X,
+} from 'lucide-react';
 import { PaperAboutModal } from './PaperAboutModal';
-import { PaperDenzelAssistant } from './PaperAssistant';
+import { type AiAppliedPatch, PaperDenzelAssistant } from './PaperAssistant';
+import { PaperCardView } from './PaperCardView';
+import { PaperTimeQuickBar } from './PaperTimeQuickBar';
 import { MondayWeekStepper } from './MondayWeekStepper';
 import { PaperBottomBar, type BottomMenuId } from './PaperBottomBar';
 import { PaperCheckModal } from './PaperCheckModal';
@@ -27,13 +40,16 @@ import {
   loadCachedBlankBgImage,
   loadPaperAppSheet,
   loadPaperThemeMode,
+  loadPaperViewMode,
   loadPaperWeeksHistory,
+  recordDenzelCorrection,
   sanitizeHoursTyping,
   sanitizeLodgeTyping,
   sanitizeTimeTyping,
   saveCachedBlankBgImage,
   savePaperAppSheet,
   savePaperThemeMode,
+  savePaperViewMode,
   savePaperWeekSnapshot,
   timeToMinutes,
 } from './storage';
@@ -43,6 +59,7 @@ import type {
   PaperSavedWeek,
   PaperSheetData,
   PaperThemeMode,
+  PaperViewMode,
 } from './types';
 
 // Exact A4 point coordinates matching /assets/SPV-Blank-Timesheet.pdf
@@ -465,6 +482,34 @@ export const PaperTimesheetApp: React.FC = () => {
   } | null>(null);
 
   const [themeMode, setThemeMode] = useState<PaperThemeMode>(() => loadPaperThemeMode());
+  const [viewMode, setViewMode] = useState<PaperViewMode>(() => loadPaperViewMode());
+  const viewModeRef = useRef<PaperViewMode>(viewMode);
+  viewModeRef.current = viewMode;
+  const [activeSheetTimeField, setActiveSheetTimeField] = useState<{
+    dayIndex: number;
+    field: 'start' | 'finish';
+  } | null>(null);
+  const [learnedNotice, setLearnedNotice] = useState<string | null>(null);
+  const learnedNoticeTimerRef = useRef<number | null>(null);
+  const recentAiPatchesRef = useRef<
+    Map<string, { value: string; fieldLabel: string; expiresAt: number }>
+  >(new Map());
+  const activeEditingFieldRef = useRef<{
+    patchKey: string;
+    dayIndex?: number;
+    field: string;
+    fieldLabel: string;
+  } | null>(null);
+
+  const switchViewMode = useCallback((nextMode: PaperViewMode) => {
+    setViewMode(nextMode);
+    savePaperViewMode(nextMode);
+    setActiveSheetTimeField(null);
+    if (nextMode === 'cards') {
+      setIsFullScreen(false);
+      setZoomPercent(100);
+    }
+  }, []);
 
   useEffect(() => {
     applyPaperThemeMode(themeMode);
@@ -475,6 +520,40 @@ export const PaperTimesheetApp: React.FC = () => {
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, [themeMode]);
+
+  useEffect(() => {
+    return () => {
+      if (learnedNoticeTimerRef.current !== null) {
+        window.clearTimeout(learnedNoticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Scroll focused A4 sheet input into view when mobile keyboard opens
+  useEffect(() => {
+    if (viewMode !== 'sheet') return;
+    const vv = window.visualViewport;
+    if (!vv) return;
+    let timer: number | null = null;
+    const onViewportResize = () => {
+      const el = document.activeElement;
+      if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return;
+      if (!sheetWrapperRef.current?.contains(el)) return;
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        try {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+        } catch {
+          // ignore unsupported scrollIntoView options
+        }
+      }, 90);
+    };
+    vv.addEventListener('resize', onViewportResize);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      vv.removeEventListener('resize', onViewportResize);
+    };
+  }, [viewMode]);
 
   // Load blank SPV template image lazily only if not cached yet (instant repeat startup)
   useEffect(() => {
@@ -573,7 +652,7 @@ export const PaperTimesheetApp: React.FC = () => {
       ro.disconnect();
       window.removeEventListener('resize', measure);
     };
-  }, [isFullScreen, zoomPercent <= 105]);
+  }, [isFullScreen, zoomPercent <= 105, viewMode]);
 
   useEffect(() => {
     const onFsChange = () => {
@@ -640,18 +719,87 @@ export const PaperTimesheetApp: React.FC = () => {
     [pushHistorySnapshot, scheduleDebouncedSave]
   );
 
-  const handleFieldFocus = () => {
+  const showLearnedNoticeToast = useCallback((msg: string) => {
+    setLearnedNotice(msg);
+    if (learnedNoticeTimerRef.current !== null) {
+      window.clearTimeout(learnedNoticeTimerRef.current);
+    }
+    learnedNoticeTimerRef.current = window.setTimeout(() => {
+      setLearnedNotice(null);
+    }, 3000);
+  }, []);
+
+  const recordAiPatchedFields = useCallback((patches: AiAppliedPatch[]) => {
+    const expiresAt = Date.now() + 2 * 60 * 1000;
+    for (const p of patches) {
+      const key = typeof p.dayIndex === 'number' ? `day:${p.dayIndex}:${p.field}` : p.field;
+      recentAiPatchesRef.current.set(key, {
+        value: p.value.trim(),
+        fieldLabel: p.fieldLabel,
+        expiresAt,
+      });
+    }
+  }, []);
+
+  const checkAutoCorrectionForPatchKey = useCallback(
+    (patchKey: string, currentVal: string, fallbackLabel: string) => {
+      const entry = recentAiPatchesRef.current.get(patchKey);
+      if (!entry) return;
+      recentAiPatchesRef.current.delete(patchKey);
+      if (Date.now() > entry.expiresAt) return;
+      const cleanNew = currentVal.trim();
+      if (!cleanNew || cleanNew.toLowerCase() === entry.value.toLowerCase()) return;
+      recordDenzelCorrection(entry.value, cleanNew, entry.fieldLabel || fallbackLabel);
+      showLearnedNoticeToast(`Denzel learned: "${entry.value}" -> "${cleanNew}"`);
+    },
+    [showLearnedNoticeToast]
+  );
+
+  const handleFieldFocus = (headerField?: 'employee' | 'foreman') => {
     typingUndoCapturedRef.current = false;
+    setActiveSheetTimeField(null);
+    if (headerField) {
+      activeEditingFieldRef.current = {
+        patchKey: headerField,
+        field: headerField,
+        fieldLabel: headerField === 'employee' ? 'Employee' : 'Foreman',
+      };
+    } else {
+      activeEditingFieldRef.current = null;
+    }
   };
 
   const handleDayFieldFocus = (dayIndex: number, field: keyof PaperDayRow) => {
     lastFocusedCellRef.current = { dayIndex, field };
     typingUndoCapturedRef.current = false;
+    activeEditingFieldRef.current = {
+      patchKey: `day:${dayIndex}:${field}`,
+      dayIndex,
+      field,
+      fieldLabel: DAY_FIELD_LABELS[field],
+    };
+    if (viewModeRef.current === 'sheet' && (field === 'start' || field === 'finish')) {
+      setActiveSheetTimeField({ dayIndex, field });
+    } else {
+      setActiveSheetTimeField(null);
+    }
   };
 
   const handleFieldBlur = () => {
     typingUndoCapturedRef.current = false;
     flushDebouncedSave(sheetRef.current);
+    const active = activeEditingFieldRef.current;
+    activeEditingFieldRef.current = null;
+    if (active) {
+      let currentVal = '';
+      if (typeof active.dayIndex === 'number') {
+        const row = sheetRef.current.days[active.dayIndex];
+        currentVal = row ? String(row[active.field as keyof PaperDayRow] ?? '') : '';
+      } else if (active.field === 'employee' || active.field === 'foreman') {
+        currentVal = sheetRef.current[active.field];
+      }
+      checkAutoCorrectionForPatchKey(active.patchKey, currentVal, active.fieldLabel);
+    }
   };
 
   const handleUndo = useCallback(() => {
@@ -733,22 +881,44 @@ export const PaperTimesheetApp: React.FC = () => {
   };
 
   const handleTimeBlur = (dayIndex: number, field: 'start' | 'finish') => {
-    handleFieldBlur();
+    setActiveSheetTimeField((cur) =>
+      cur && cur.dayIndex === dayIndex && cur.field === field ? null : cur
+    );
     const row = sheetRef.current.days[dayIndex];
-    if (!row) return;
+    if (!row) {
+      handleFieldBlur();
+      return;
+    }
     const formatted = formatTimeOnBlur(row[field]);
     const nextStart = field === 'start' ? formatted : row.start;
     const nextFinish = field === 'finish' ? formatted : row.finish;
     const nextHours = calculatePaperDayHours(nextStart, nextFinish);
-    if (formatted === row[field] && nextHours === row.hours) return;
-
-    const days = sheetRef.current.days.map((r, i) =>
-      i === dayIndex ? { ...r, [field]: formatted, hours: nextHours } : r
-    );
-    const nextSheet = { ...sheetRef.current, days };
-    setSheet(nextSheet);
-    savePaperAppSheet(nextSheet);
+    if (formatted !== row[field] || nextHours !== row.hours) {
+      const days = sheetRef.current.days.map((r, i) =>
+        i === dayIndex ? { ...r, [field]: formatted, hours: nextHours } : r
+      );
+      const nextSheet = { ...sheetRef.current, days };
+      sheetRef.current = nextSheet;
+      setSheet(nextSheet);
+      savePaperAppSheet(nextSheet);
+    }
+    handleFieldBlur();
   };
+
+  const handleQuickTimePick = useCallback(
+    (dayIndex: number, field: 'start' | 'finish', value: string) => {
+      const current = sheetRef.current;
+      const days = current.days.map((r, i) => {
+        if (i !== dayIndex) return r;
+        const nextStart = field === 'start' ? value : r.start;
+        const nextFinish = field === 'finish' ? value : r.finish;
+        const nextHours = calculatePaperDayHours(nextStart, nextFinish);
+        return { ...r, [field]: value, hours: nextHours };
+      });
+      commitSheetWithHistory({ ...current, totalHours: '', days });
+    },
+    [commitSheetWithHistory]
+  );
 
   const shouldAllowClickFocus = useCallback(() => Date.now() >= suppressClickUntilRef.current, []);
 
@@ -1223,7 +1393,7 @@ export const PaperTimesheetApp: React.FC = () => {
       desk.removeEventListener('touchend', onTouchEnd);
       desk.removeEventListener('touchcancel', finishPinch);
     };
-  }, [cancelPendingLongPress]);
+  }, [cancelPendingLongPress, viewMode]);
 
   const handleToggleZoom = () => {
     const desk = deskRef.current;
@@ -1456,35 +1626,41 @@ export const PaperTimesheetApp: React.FC = () => {
     sheet.totalLodge.trim() || totals.autoLodge || '£0'
   );
 
-  const handleJumpToMissing = useCallback((item: PaperMissingItem) => {
-    setShowMissingHighlights(true);
-    if (item.kind === 'signature') {
-      setSignatureOpen(true);
-      return;
-    }
-    if (item.kind === 'basics' && item.target === 'week') {
-      setWeekPickerOpen(true);
-      return;
-    }
-    let focusKey = item.key;
-    if (item.kind === 'day' && typeof item.day === 'number') {
-      const targetField =
-        item.field === 'hours'
-          ? !sheetRef.current.days[item.day]?.start.trim()
-            ? 'start'
-            : 'finish'
-          : (item.field ?? 'start');
-      focusKey = `day:${item.day}:${targetField}`;
-    }
-    window.setTimeout(() => {
-      const target = rootRef.current?.querySelector(
-        `[data-paper-focus="${focusKey}"]`
-      ) as HTMLElement | null;
-      if (!target) return;
-      target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
-      target.focus();
-    }, 50);
-  }, []);
+  const handleJumpToMissing = useCallback(
+    (item: PaperMissingItem) => {
+      setShowMissingHighlights(true);
+      if (item.kind === 'signature') {
+        setSignatureOpen(true);
+        return;
+      }
+      if (item.kind === 'basics' && item.target === 'week') {
+        setWeekPickerOpen(true);
+        return;
+      }
+      if (viewModeRef.current === 'cards') {
+        switchViewMode('sheet');
+      }
+      let focusKey = item.key;
+      if (item.kind === 'day' && typeof item.day === 'number') {
+        const targetField =
+          item.field === 'hours'
+            ? !sheetRef.current.days[item.day]?.start.trim()
+              ? 'start'
+              : 'finish'
+            : (item.field ?? 'start');
+        focusKey = `day:${item.day}:${targetField}`;
+      }
+      window.setTimeout(() => {
+        const target = rootRef.current?.querySelector(
+          `[data-paper-focus="${focusKey}"]`
+        ) as HTMLElement | null;
+        if (!target) return;
+        target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+        target.focus();
+      }, 90);
+    },
+    [switchViewMode]
+  );
 
   const isCellHighlightedMissing = (key: string) =>
     showMissingHighlights && missingKeys.has(key);
@@ -1618,23 +1794,88 @@ export const PaperTimesheetApp: React.FC = () => {
                 className="min-h-[30px] px-2 rounded-lg bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-[11px] font-bold text-amber-900 dark:text-amber-200 inline-flex items-center gap-1 whitespace-nowrap"
               >
                 <WifiOff className="w-3.5 h-3.5 shrink-0" />
-                <span>Offline</span>
+                <span className="hidden xs:inline">Offline</span>
               </span>
             )}
+            <div
+              role="group"
+              aria-label="Workspace view mode"
+              className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100/90 dark:bg-slate-800/90 p-0.5"
+            >
+              <button
+                type="button"
+                onClick={() => switchViewMode('sheet')}
+                className={`min-h-[30px] px-2 rounded-md text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                  viewMode === 'sheet'
+                    ? 'bg-white dark:bg-slate-900 text-[#162d4b] dark:text-amber-400 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                <span>Sheet</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => switchViewMode('cards')}
+                className={`min-h-[30px] px-2 rounded-md text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                  viewMode === 'cards'
+                    ? 'bg-white dark:bg-slate-900 text-[#162d4b] dark:text-amber-400 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <LayoutList className="w-3.5 h-3.5 shrink-0" />
+                <span>Cards</span>
+              </button>
+            </div>
             <button
               type="button"
               onClick={() => setAboutOpen(true)}
               aria-label="How to use GranSheet"
-              className="min-h-[34px] sm:min-h-[36px] px-2.5 sm:px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              className="min-h-[34px] sm:min-h-[36px] px-2 sm:px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1 cursor-pointer whitespace-nowrap"
             >
               <Info className="w-4 h-4 shrink-0" />
-              <span>How to use</span>
+              <span className="hidden sm:inline">How to use</span>
             </button>
           </div>
         </header>
       )}
 
-      {/* A4 Paper Workspace (padded cleanly above the 5-button bottom bar) */}
+      {learnedNotice && (
+        <div className="pointer-events-none fixed top-14 left-1/2 -translate-x-1/2 z-[64] max-w-[92vw] rounded-xl bg-[#162d4b] dark:bg-amber-500 text-white dark:text-slate-950 px-3 py-1.5 text-[11px] font-extrabold shadow-xl inline-flex items-center gap-1.5 truncate">
+          <GraduationCap className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">{learnedNotice}</span>
+        </div>
+      )}
+
+      {/* Workspace: Mobile Thumb Card View OR A4 Paper Sheet */}
+      {viewMode === 'cards' ? (
+        <PaperCardView
+          sheet={sheet}
+          onUpdateSheetTyping={commitTypingChange}
+          onCommitSheet={commitSheetWithHistory}
+          onFieldFocus={() => handleFieldFocus()}
+          onDayFieldFocus={handleDayFieldFocus}
+          onFieldBlur={handleFieldBlur}
+          onOpenWeekPicker={() => setWeekPickerOpen(true)}
+          onOpenSignature={() => setSignatureOpen(true)}
+          onOpenSitesForDay={(dayIndex) => {
+            setCheckOpen(false);
+            setToolsOpenedFrom('week');
+            setToolsInitialTab('sites');
+            setToolsInitialFocus({ dayIndex, field: 'location' });
+            setToolsOpenSeq((s) => s + 1);
+            setToolsOpen(true);
+          }}
+          onOpenWorksForDay={(dayIndex, slot) => {
+            setCheckOpen(false);
+            setToolsOpenedFrom('tools');
+            setToolsInitialTab('works');
+            setToolsInitialFocus({ dayIndex, field: slot });
+            setToolsOpenSeq((s) => s + 1);
+            setToolsOpen(true);
+          }}
+        />
+      ) : (
       <div
         ref={deskRef}
         onPointerDownCapture={handleDeskPointerDownCapture}
@@ -1758,7 +1999,7 @@ export const PaperTimesheetApp: React.FC = () => {
                     e.currentTarget.blur();
                     return;
                   }
-                  handleFieldFocus();
+                  handleFieldFocus('employee');
                 }}
                 onBlur={handleFieldBlur}
                 onChange={(e) => commitTypingChange({ ...sheet, employee: e.target.value })}
@@ -1824,7 +2065,7 @@ export const PaperTimesheetApp: React.FC = () => {
                     e.currentTarget.blur();
                     return;
                   }
-                  handleFieldFocus();
+                  handleFieldFocus('foreman');
                 }}
                 onBlur={handleFieldBlur}
                 onChange={(e) => commitTypingChange({ ...sheet, foreman: e.target.value })}
@@ -1990,16 +2231,17 @@ export const PaperTimesheetApp: React.FC = () => {
                       value={row.lodge}
                       onFocusEdit={() => handleDayFieldFocus(i, 'lodge')}
                       onBlurEdit={() => {
-                        handleFieldBlur();
                         const formatted = formatLodgeOnBlur(row.lodge);
                         if (formatted !== row.lodge) {
                           const days = sheetRef.current.days.map((r, idx) =>
                             idx === i ? { ...r, lodge: formatted } : r
                           );
                           const nextSheet = { ...sheetRef.current, days };
+                          sheetRef.current = nextSheet;
                           setSheet(nextSheet);
                           savePaperAppSheet(nextSheet);
                         }
+                        handleFieldBlur();
                       }}
                       onChange={(val) => updateDayField(i, 'lodge', sanitizeLodgeTyping(val))}
                       boxStyle={{
@@ -2267,6 +2509,30 @@ export const PaperTimesheetApp: React.FC = () => {
           </div>
         )}
       </div>
+      )}
+
+      {/* Floating Quick Time Picker above mobile keyboard in Sheet mode */}
+      {viewMode === 'sheet' && activeSheetTimeField && (
+        <PaperTimeQuickBar
+          dayIndex={activeSheetTimeField.dayIndex}
+          field={activeSheetTimeField.field}
+          currentValue={
+            sheet.days[activeSheetTimeField.dayIndex]?.[activeSheetTimeField.field] ?? ''
+          }
+          onSelectTime={(val) =>
+            handleQuickTimePick(activeSheetTimeField.dayIndex, activeSheetTimeField.field, val)
+          }
+          onClear={() =>
+            handleQuickTimePick(activeSheetTimeField.dayIndex, activeSheetTimeField.field, '')
+          }
+          onDone={() => {
+            if (document.activeElement instanceof HTMLElement) {
+              document.activeElement.blur();
+            }
+            setActiveSheetTimeField(null);
+          }}
+        />
+      )}
 
       {/* 5-Button One-Handed Ergonomic Bottom Bar */}
       <PaperBottomBar
@@ -2326,11 +2592,19 @@ export const PaperTimesheetApp: React.FC = () => {
         onToggleZoom={() => {
           setCheckOpen(false);
           setToolsOpen(false);
+          if (viewMode === 'cards') {
+            switchViewMode('sheet');
+            setZoomPercent(100);
+            return;
+          }
           handleToggleZoom();
         }}
         onResetZoom={() => {
           setCheckOpen(false);
           setToolsOpen(false);
+          if (viewMode === 'cards') {
+            switchViewMode('sheet');
+          }
           handleMaxZoom();
         }}
         pdfBusy={pdfBusy}
@@ -2528,7 +2802,7 @@ export const PaperTimesheetApp: React.FC = () => {
       {/* Quick Guide & Phone Install Info Modal */}
       <PaperAboutModal open={aboutOpen} onClose={() => setAboutOpen(false)} />
 
-      {/* Denzel Single-Button Voice Assistant */}
+      {/* Denzel Single-Button Voice & Type Assistant */}
       <PaperDenzelAssistant
         visible={
           !isFullScreen &&
@@ -2542,6 +2816,7 @@ export const PaperTimesheetApp: React.FC = () => {
         }
         sheet={sheet}
         lastSavedWeek={weeksHistory[0]?.sheet ?? null}
+        weeksHistory={weeksHistory}
         undoCount={undoCount}
         sheetStatus={{
           isSorted,
@@ -2552,6 +2827,7 @@ export const PaperTimesheetApp: React.FC = () => {
           hasSignature: Boolean(sheet.signature),
         }}
         onUpdateSheet={commitSheetWithHistory}
+        onAiPatchedFields={recordAiPatchedFields}
         onUndo={handleUndo}
         onOpenCheck={() => {
           setToolsOpen(false);
@@ -2564,6 +2840,14 @@ export const PaperTimesheetApp: React.FC = () => {
           setToolsOpen(false);
           setCheckOpen(false);
           setSignatureOpen(true);
+        }}
+        onOpenBrain={() => {
+          setCheckOpen(false);
+          setToolsOpenedFrom('tools');
+          setToolsInitialTab('brain');
+          setToolsInitialFocus(lastFocusedCellRef.current);
+          setToolsOpenSeq((s) => s + 1);
+          setToolsOpen(true);
         }}
       />
     </div>

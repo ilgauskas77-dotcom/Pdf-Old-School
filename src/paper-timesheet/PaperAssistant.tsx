@@ -1,21 +1,28 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Brain,
   AlertTriangle,
   Check,
   CheckCircle2,
   Eye,
+  GraduationCap,
+  Keyboard,
   Loader2,
   MessageCircle,
   Mic,
   RefreshCw,
   RotateCcw,
+  Send,
   Share2,
   Square,
   X,
 } from 'lucide-react';
 import {
+  DENZEL_BRAIN_UPDATED_EVENT,
   PAPER_SHORT_DAYS,
+  appendDenzelChatTurns,
   blankPaperRow,
+  buildLearnedPatternsFromHistory,
   calculatePaperDayHours,
   clonePaperSheet,
   formatHoursDisplay,
@@ -23,14 +30,18 @@ import {
   formatLongDate,
   formatTimeOnBlur,
   getMondayIso,
+  loadDenzelChatHistory,
+  loadDenzelCorrections,
+  loadDenzelMemoryList,
   loadPaperSitePresets,
   loadPaperWorkCategories,
   normalizeSiteLocation,
+  recordDenzelCorrection,
+  saveDenzelMemoryList,
 } from './storage';
-import type { PaperDayRow, PaperSheetData } from './types';
+import type { PaperDayRow, PaperSavedWeek, PaperSheetData } from './types';
 
 const ORB_POS_STORAGE_KEY = 'spv-paper-app-assistant-orb-v3';
-const DENZEL_MEMORY_STORAGE_KEY = 'spv-paper-app-denzel-memory-v1';
 const ORB_SIZE = 58;
 const TOP_SAFE = 58;
 const FALLBACK_BOTTOM_SAFE = 122;
@@ -118,32 +129,6 @@ function loadInitialOrbPosition(): OrbPosition {
   }
 }
 
-function loadDenzelMemory(): string[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = localStorage.getItem(DENZEL_MEMORY_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((x): x is string => typeof x === 'string')
-      .map((x) => x.trim().slice(0, 180))
-      .filter(Boolean)
-      .slice(0, 20);
-  } catch {
-    return [];
-  }
-}
-
-function saveDenzelMemory(items: string[]): void {
-  if (typeof window === 'undefined') return;
-  try {
-    localStorage.setItem(DENZEL_MEMORY_STORAGE_KEY, JSON.stringify(items.slice(0, 20)));
-  } catch {
-    // ignore storage errors
-  }
-}
-
 function mergeDenzelMemory(
   current: string[],
   toSave?: string[],
@@ -176,7 +161,7 @@ function mergeDenzelMemory(
     }
   }
 
-  return { next: next.slice(0, 20), changed };
+  return { next: next.slice(0, 50), changed };
 }
 
 type AssistantActionType = 'none' | 'check' | 'share' | 'preview' | 'signature';
@@ -198,7 +183,9 @@ interface AssistantDayUpdate {
 interface AssistantApiResponse {
   understood?: boolean;
   intentType?: 'timesheet' | 'chat' | 'unclear';
+  transcript?: string;
   reply?: string;
+  sanityWarning?: string;
   action?: AssistantActionType;
   memorySave?: string[];
   memoryForget?: string[];
@@ -221,6 +208,13 @@ interface ConflictFieldPatch {
   newValue: string;
 }
 
+export interface AiAppliedPatch {
+  dayIndex?: number;
+  field: string;
+  value: string;
+  fieldLabel: string;
+}
+
 interface SheetStatusSnapshot {
   isSorted: boolean;
   missingCount: number;
@@ -234,6 +228,8 @@ interface ResultToastState {
   id: number;
   title: string;
   reply: string;
+  transcript?: string;
+  sanityWarning?: string;
   changes: string[];
   conflicts: ConflictFieldPatch[];
   conflictStatus: 'pending' | 'overwritten' | 'kept';
@@ -244,20 +240,26 @@ interface ResultToastState {
   isRepeat?: boolean;
   isLockout?: boolean;
   isChat?: boolean;
+  isSortedSuccess?: boolean;
+  defaultWrongHint?: string;
+  defaultFieldHint?: string;
 }
 
 export interface PaperDenzelAssistantProps {
   visible: boolean;
   sheet: PaperSheetData;
   lastSavedWeek?: PaperSheetData | null;
+  weeksHistory?: PaperSavedWeek[];
   undoCount: number;
   sheetStatus: SheetStatusSnapshot;
   onUpdateSheet: (next: PaperSheetData) => void;
+  onAiPatchedFields?: (patches: AiAppliedPatch[]) => void;
   onUndo: () => void;
   onOpenCheck: () => void;
   onSharePdf: () => void;
   onPreviewPdf: () => void;
   onOpenSignature: () => void;
+  onOpenBrain?: () => void;
 }
 
 const DAY_FIELD_SHORT_LABELS: Record<keyof PaperDayRow, string> = {
@@ -360,10 +362,12 @@ function planAssistantUpdates(
   changes: string[];
   changed: boolean;
   conflicts: ConflictFieldPatch[];
+  aiPatches: AiAppliedPatch[];
 } {
   const next = clonePaperSheet(current);
   const changes: string[] = [];
   const conflicts: ConflictFieldPatch[] = [];
+  const aiPatches: AiAppliedPatch[] = [];
 
   const header = data.headerUpdates;
   if (header && typeof header === 'object') {
@@ -372,6 +376,7 @@ function planAssistantUpdates(
       if (val !== next.employee) {
         next.employee = val;
         changes.push(`Employee: ${val}`);
+        aiPatches.push({ field: 'employee', value: val, fieldLabel: 'Employee' });
       }
     }
     if (typeof header.foreman === 'string' && header.foreman.trim()) {
@@ -379,6 +384,7 @@ function planAssistantUpdates(
       if (val !== next.foreman) {
         next.foreman = val;
         changes.push(`Foreman: ${val}`);
+        aiPatches.push({ field: 'foreman', value: val, fieldLabel: 'Foreman' });
       }
     }
     if (
@@ -456,6 +462,12 @@ function planAssistantUpdates(
       }
 
       row[field] = incomingVal;
+      aiPatches.push({
+        dayIndex: idx,
+        field,
+        value: incomingVal,
+        fieldLabel: DAY_FIELD_SHORT_LABELS[field],
+      });
       if (displayLabel) {
         changes.push(displayLabel);
       }
@@ -532,15 +544,16 @@ function planAssistantUpdates(
     next.totalLodge = '';
   }
 
-  return { nextSheet: next, changes, changed: changes.length > 0, conflicts };
+  return { nextSheet: next, changes, changed: changes.length > 0, conflicts, aiPatches };
 }
 
 function applyConflictPatchesToSheet(
   current: PaperSheetData,
   conflicts: ConflictFieldPatch[]
-): { nextSheet: PaperSheetData; changes: string[]; changed: boolean } {
+): { nextSheet: PaperSheetData; changes: string[]; changed: boolean; aiPatches: AiAppliedPatch[] } {
   const next = clonePaperSheet(current);
   const changes: string[] = [];
+  const aiPatches: AiAppliedPatch[] = [];
   let touchedHoursOrLodge = false;
   const touchedTimeDays = new Set<number>();
 
@@ -548,6 +561,12 @@ function applyConflictPatchesToSheet(
     const row = next.days[c.dayIndex];
     if (!row) continue;
     row[c.field] = c.newValue;
+    aiPatches.push({
+      dayIndex: c.dayIndex,
+      field: c.field,
+      value: c.newValue,
+      fieldLabel: c.fieldLabel,
+    });
     if (c.field === 'start' || c.field === 'finish') {
       touchedTimeDays.add(c.dayIndex);
       touchedHoursOrLodge = true;
@@ -569,16 +588,10 @@ function applyConflictPatchesToSheet(
     next.totalLodge = '';
   }
 
-  return { nextSheet: next, changes, changed: changes.length > 0 };
+  return { nextSheet: next, changes, changed: changes.length > 0, aiPatches };
 }
 
-const WAVE_BAR_CLASSES = [
-  'animate-[pulse_0.65s_ease-in-out_infinite] h-[9px]',
-  'animate-[pulse_0.55s_ease-in-out_0.1s_infinite] h-[15px]',
-  'animate-[pulse_0.60s_ease-in-out_0.2s_infinite] h-[18px]',
-  'animate-[pulse_0.55s_ease-in-out_0.3s_infinite] h-[14px]',
-  'animate-[pulse_0.65s_ease-in-out_0.15s_infinite] h-[9px]',
-] as const;
+const DEFAULT_AUDIO_LEVELS = [0.22, 0.35, 0.45, 0.35, 0.22];
 
 const REPEAT_BANTER_POOL = [
   'Sorry, bab — sounds like a concrete mixer chewing bolts! Say it again?',
@@ -609,14 +622,17 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   visible,
   sheet,
   lastSavedWeek = null,
+  weeksHistory = [],
   undoCount,
   sheetStatus,
   onUpdateSheet,
+  onAiPatchedFields,
   onUndo,
   onOpenCheck,
   onSharePdf,
   onPreviewPdf,
   onOpenSignature,
+  onOpenBrain,
 }) => {
   const [pos, setPos] = useState<OrbPosition>(() => loadInitialOrbPosition());
   const [dragging, setDragging] = useState(false);
@@ -624,15 +640,28 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [cooldownSeconds, setCooldownSeconds] = useState(0);
   const [resultToast, setResultToast] = useState<ResultToastState | null>(null);
-  const [memory, setMemory] = useState<string[]>(() => loadDenzelMemory());
+  const [memory, setMemory] = useState<string[]>(() => loadDenzelMemoryList());
+  const [audioLevels, setAudioLevels] = useState<number[]>(DEFAULT_AUDIO_LEVELS);
+  const [typePromptOpen, setTypePromptOpen] = useState(false);
+  const [typeDraft, setTypeDraft] = useState('');
+  const [keyboardOffset, setKeyboardOffset] = useState(0);
+  const [fixOpen, setFixOpen] = useState(false);
+  const [fixWrong, setFixWrong] = useState('');
+  const [fixRight, setFixRight] = useState('');
+  const [fixField, setFixField] = useState('Work / Site');
+  const [fixSavedMsg, setFixSavedMsg] = useState('');
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const audioRafRef = useRef<number | null>(null);
+  const wakeLockRef = useRef<WakeLockSentinel | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<number | null>(null);
   const sortedResetTimerRef = useRef<number | null>(null);
   const toastDismissTimerRef = useRef<number | null>(null);
   const cooldownTimerRef = useRef<number | null>(null);
+  const typeHoldTimerRef = useRef<number | null>(null);
   const consecutiveFailCountRef = useRef(0);
   const lastRepeatBanterIdxRef = useRef(-1);
   const lastLockoutBanterIdxRef = useRef(-1);
@@ -641,12 +670,18 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   cooldownSecondsRef.current = cooldownSeconds;
   const abortControllerRef = useRef<AbortController | null>(null);
   const abortReasonRef = useRef<'user' | 'timeout' | null>(null);
-  const pendingRetryAudioRef = useRef<{ base64: string; mimeType: string } | null>(null);
+  const pendingRetryPayloadRef = useRef<{
+    audioBase64?: string;
+    audioMimeType?: string;
+    text?: string;
+  } | null>(null);
 
   const sheetRef = useRef(sheet);
   sheetRef.current = sheet;
   const lastSavedWeekRef = useRef(lastSavedWeek);
   lastSavedWeekRef.current = lastSavedWeek;
+  const weeksHistoryRef = useRef(weeksHistory);
+  weeksHistoryRef.current = weeksHistory;
   const sheetStatusRef = useRef(sheetStatus);
   sheetStatusRef.current = sheetStatus;
   const memoryRef = useRef(memory);
@@ -666,11 +701,40 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   } | null>(null);
   const suppressNextClickRef = useRef(false);
 
+  const stopAudioVisualizer = () => {
+    if (audioRafRef.current !== null) {
+      window.cancelAnimationFrame(audioRafRef.current);
+      audioRafRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      try {
+        void audioCtxRef.current.close();
+      } catch {
+        // ignore
+      }
+      audioCtxRef.current = null;
+    }
+    setAudioLevels(DEFAULT_AUDIO_LEVELS);
+  };
+
+  const releaseWakeLock = () => {
+    if (wakeLockRef.current) {
+      try {
+        void wakeLockRef.current.release();
+      } catch {
+        // ignore
+      }
+      wakeLockRef.current = null;
+    }
+  };
+
   const stopMediaTracks = () => {
     if (recordTimerRef.current !== null) {
       window.clearInterval(recordTimerRef.current);
       recordTimerRef.current = null;
     }
+    stopAudioVisualizer();
+    releaseWakeLock();
     if (mediaStreamRef.current) {
       mediaStreamRef.current.getTracks().forEach((track) => track.stop());
       mediaStreamRef.current = null;
@@ -686,6 +750,13 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     if (toastDismissTimerRef.current !== null) {
       window.clearTimeout(toastDismissTimerRef.current);
       toastDismissTimerRef.current = null;
+    }
+  };
+
+  const cancelTypeHoldTimer = () => {
+    if (typeHoldTimerRef.current !== null) {
+      window.clearTimeout(typeHoldTimerRef.current);
+      typeHoldTimerRef.current = null;
     }
   };
 
@@ -715,6 +786,34 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     setOrbPhase('idle');
     hapticTap(10);
   };
+
+  useEffect(() => {
+    const onBrainUpdate = () => {
+      setMemory(loadDenzelMemoryList());
+    };
+    window.addEventListener(DENZEL_BRAIN_UPDATED_EVENT, onBrainUpdate);
+    return () => window.removeEventListener(DENZEL_BRAIN_UPDATED_EVENT, onBrainUpdate);
+  }, []);
+
+  useEffect(() => {
+    if (!typePromptOpen) {
+      setKeyboardOffset(0);
+      return;
+    }
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const updateOffset = () => {
+      const kh = Math.max(0, Math.round(window.innerHeight - (vv.height + vv.offsetTop)));
+      setKeyboardOffset(kh);
+    };
+    updateOffset();
+    vv.addEventListener('resize', updateOffset);
+    vv.addEventListener('scroll', updateOffset);
+    return () => {
+      vv.removeEventListener('resize', updateOffset);
+      vv.removeEventListener('scroll', updateOffset);
+    };
+  }, [typePromptOpen]);
 
   const hasCustomPosRef = useRef(hasSavedOrbPosition());
 
@@ -751,13 +850,18 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   }, [visible]);
 
   useEffect(() => {
-    if (!visible && phaseRef.current === 'recording') {
-      cancelActiveRecording();
+    if (!visible) {
+      cancelTypeHoldTimer();
+      setTypePromptOpen(false);
+      if (phaseRef.current === 'recording') {
+        cancelActiveRecording();
+      }
     }
   }, [visible]);
 
   useEffect(() => {
     return () => {
+      cancelTypeHoldTimer();
       stopMediaTracks();
       clearTimers();
       if (cooldownTimerRef.current !== null) {
@@ -794,24 +898,31 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   };
 
   useEffect(() => {
-    if (!resultToast) return;
+    if (!resultToast && !typePromptOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setResultToast(null);
+        setTypePromptOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [resultToast]);
+  }, [resultToast, typePromptOpen]);
 
   const showToast = (nextToast: ResultToastState, autoDismissMs?: number) => {
     clearTimers();
+    setFixOpen(false);
+    setFixSavedMsg('');
+    setFixWrong(nextToast.defaultWrongHint || nextToast.transcript || '');
+    setFixRight('');
+    setFixField(nextToast.defaultFieldHint || 'Work / Site');
     setResultToast(nextToast);
     if (
       autoDismissMs &&
       nextToast.conflicts.length === 0 &&
       nextToast.action === 'none' &&
-      !nextToast.isError
+      !nextToast.isError &&
+      !nextToast.sanityWarning
     ) {
       toastDismissTimerRef.current = window.setTimeout(() => {
         setResultToast((cur) => (cur?.id === nextToast.id ? null : cur));
@@ -819,8 +930,18 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     }
   };
 
-  const sendVoiceToDenzel = async (audioBase64: string, audioMimeType: string) => {
-    pendingRetryAudioRef.current = { base64: audioBase64, mimeType: audioMimeType };
+  const openQuietTypePrompt = () => {
+    clearTimers();
+    setResultToast(null);
+    setTypePromptOpen(true);
+  };
+
+  const sendToDenzel = async (payload: {
+    audioBase64?: string;
+    audioMimeType?: string;
+    text?: string;
+  }) => {
+    pendingRetryPayloadRef.current = payload;
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       setOrbPhase('idle');
@@ -842,6 +963,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     setOrbPhase('grafting');
     clearTimers();
     setResultToast(null);
+    setTypePromptOpen(false);
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
@@ -851,12 +973,18 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         abortReasonRef.current = 'timeout';
         controller.abort();
       }
-    }, 22000);
+    }, 24000);
 
     try {
       const workCategories = loadPaperWorkCategories();
       const workPresets = workCategories.flatMap((c) => c.items).slice(0, 45);
       const sitePresets = loadPaperSitePresets().slice(0, 35);
+      const corrections = loadDenzelCorrections();
+      const recentTurns = loadDenzelChatHistory().slice(-6);
+      const learnedPatterns = buildLearnedPatternsFromHistory(
+        weeksHistoryRef.current ?? [],
+        sheetRef.current
+      );
 
       const mondayDates = {
         thisWeek_0: formatLongDate(getMondayIso(0)),
@@ -871,8 +999,9 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
-          audioBase64,
-          audioMimeType,
+          audioBase64: payload.audioBase64,
+          audioMimeType: payload.audioMimeType,
+          text: payload.text,
           sheet: sheetRef.current,
           lastSavedWeek: lastSavedWeekRef.current ?? undefined,
           sheetStatus: sheetStatusRef.current,
@@ -880,6 +1009,9 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           sitePresets,
           workPresets,
           memory: memoryRef.current,
+          corrections,
+          recentTurns,
+          learnedPatterns,
         }),
       });
 
@@ -893,17 +1025,23 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         throw new Error(data.error || `Error (${res.status})`);
       }
 
-      pendingRetryAudioRef.current = null;
+      pendingRetryPayloadRef.current = null;
 
       const memDiff = mergeDenzelMemory(memoryRef.current, data.memorySave, data.memoryForget);
       if (memDiff.changed) {
         setMemory(memDiff.next);
-        saveDenzelMemory(memDiff.next);
+        saveDenzelMemoryList(memDiff.next);
       }
 
-      const { nextSheet, changes, changed, conflicts } = planAssistantUpdates(sheetRef.current, data);
+      const { nextSheet, changes, changed, conflicts, aiPatches } = planAssistantUpdates(
+        sheetRef.current,
+        data
+      );
       if (changed) {
         onUpdateSheet(nextSheet);
+        if (aiPatches.length > 0) {
+          onAiPatchedFields?.(aiPatches);
+        }
       }
 
       const action: AssistantActionType =
@@ -914,7 +1052,10 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           ? data.action
           : 'none';
 
-      const replyText = data.reply || 'Sorted, bab!';
+      const replyText = data.reply?.trim() || 'Sorted, bab!';
+      const transcriptText = typeof data.transcript === 'string' ? data.transcript.trim() : '';
+      const sanityWarningText =
+        typeof data.sanityWarning === 'string' ? data.sanityWarning.trim() : '';
       clearTimers();
       hapticTap(16);
 
@@ -941,6 +1082,21 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         data.understood !== false && data.intentType === 'chat' && !hasAnyIntent;
       const wasUnderstood = data.understood !== false && (hasAnyIntent || isPureChat);
 
+      if (wasUnderstood) {
+        const userLogText = transcriptText || payload.text?.trim() || '(voice message)';
+        appendDenzelChatTurns([
+          { role: 'user', text: userLogText.slice(0, 180), timestamp: Date.now() },
+          {
+            role: 'denzel',
+            text: replyText.slice(0, 220),
+            summary: changes.slice(0, 5).join('; ').slice(0, 200) || undefined,
+            timestamp: Date.now() + 1,
+          },
+        ]);
+      }
+
+      const firstPatch = aiPatches[0];
+
       if (conflicts.length > 0) {
         consecutiveFailCountRef.current = 0;
         setOrbPhase('idle');
@@ -948,11 +1104,15 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           id: Date.now(),
           title: 'Denzel asks',
           reply: replyText,
+          transcript: transcriptText || undefined,
+          sanityWarning: sanityWarningText || undefined,
           changes,
           conflicts,
           conflictStatus: 'pending',
           action,
           canUndo: changed,
+          defaultWrongHint: firstPatch?.value || transcriptText,
+          defaultFieldHint: firstPatch?.fieldLabel || 'Work / Site',
         });
       } else if (!wasUnderstood) {
         consecutiveFailCountRef.current += 1;
@@ -966,6 +1126,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             id: Date.now(),
             title: 'Denzel · Tea break warning',
             reply: angryLine,
+            transcript: transcriptText || undefined,
             changes: [],
             conflicts: [],
             conflictStatus: 'kept',
@@ -987,6 +1148,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             id: Date.now(),
             title: 'Sorry, bab · Repeat please',
             reply: apiRepeat,
+            transcript: transcriptText || undefined,
             changes: [],
             conflicts: [],
             conflictStatus: 'kept',
@@ -1005,6 +1167,8 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             typeof data.reply === 'string' && data.reply.trim()
               ? data.reply.trim()
               : "Bostin', bab! Kettle's on and I'm ready to graft!",
+          transcript: transcriptText || undefined,
+          sanityWarning: sanityWarningText || undefined,
           changes: [],
           conflicts: [],
           conflictStatus: 'kept',
@@ -1014,20 +1178,42 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         });
       } else {
         consecutiveFailCountRef.current = 0;
-        setResultToast(null);
         setOrbPhase('sorted');
         sortedResetTimerRef.current = window.setTimeout(() => {
           setOrbPhase((cur) => (cur === 'sorted' ? 'idle' : cur));
         }, 2000);
 
         if (action === 'signature') {
+          setResultToast(null);
           onOpenSignature();
         } else if (action === 'preview') {
+          setResultToast(null);
           onPreviewPdf();
         } else if (action === 'share') {
+          setResultToast(null);
           onSharePdf();
         } else if (action === 'check') {
+          setResultToast(null);
           onOpenCheck();
+        } else {
+          showToast(
+            {
+              id: Date.now(),
+              title: memDiff.changed && changes.length === 0 ? 'Denzel learned' : 'Denzel sorted',
+              reply: replyText,
+              transcript: transcriptText || undefined,
+              sanityWarning: sanityWarningText || undefined,
+              changes,
+              conflicts: [],
+              conflictStatus: 'kept',
+              action,
+              canUndo: changed,
+              isSortedSuccess: true,
+              defaultWrongHint: firstPatch?.value || transcriptText,
+              defaultFieldHint: firstPatch?.fieldLabel || 'Work / Site',
+            },
+            sanityWarningText ? undefined : 5500
+          );
         }
       }
     } catch (err) {
@@ -1046,7 +1232,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           conflictStatus: 'kept',
           action: 'none',
           canUndo: false,
-          canRetry: Boolean(pendingRetryAudioRef.current),
+          canRetry: Boolean(pendingRetryPayloadRef.current),
           isError: true,
         });
         return;
@@ -1062,7 +1248,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         conflictStatus: 'kept',
         action: 'none',
         canUndo: false,
-        canRetry: Boolean(pendingRetryAudioRef.current),
+        canRetry: Boolean(pendingRetryPayloadRef.current),
         isError: true,
       });
     } finally {
@@ -1073,8 +1259,40 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     }
   };
 
+  const startLiveAudioVisualizer = (stream: MediaStream) => {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 64;
+      analyser.smoothingTimeConstant = 0.65;
+      source.connect(analyser);
+      audioCtxRef.current = ctx;
+
+      const dataArray = new Uint8Array(analyser.frequencyBinCount);
+      const tick = () => {
+        if (!audioCtxRef.current || phaseRef.current !== 'recording') return;
+        analyser.getByteFrequencyData(dataArray);
+        const bands = [2, 5, 9, 13, 18].map((bin) => {
+          const val = dataArray[bin] ?? 0;
+          return Math.min(1, Math.max(0.18, val / 185));
+        });
+        setAudioLevels(bands);
+        audioRafRef.current = window.requestAnimationFrame(tick);
+      };
+      audioRafRef.current = window.requestAnimationFrame(tick);
+    } catch {
+      // Fallback to default wave bars if AudioContext is unavailable
+    }
+  };
+
   const startRecording = async () => {
     if (orbPhase === 'recording' || orbPhase === 'grafting') return;
+    setTypePromptOpen(false);
     if (cooldownSecondsRef.current > 0) {
       hapticTap(25);
       showToast({
@@ -1099,7 +1317,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       showToast({
         id: Date.now(),
         title: 'Mic not supported',
-        reply: 'This browser does not support voice recording.',
+        reply: 'This browser does not support voice recording. Hold Denzel to type instead.',
         changes: [],
         conflicts: [],
         conflictStatus: 'kept',
@@ -1135,10 +1353,22 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         }
       };
 
+      if (navigator.wakeLock?.request) {
+        navigator.wakeLock
+          .request('screen')
+          .then((sentinel) => {
+            wakeLockRef.current = sentinel;
+          })
+          .catch(() => {
+            // ignore unsupported wake lock
+          });
+      }
+
       recorder.start(250);
       setOrbPhase('recording');
       setRecordSeconds(0);
       hapticTap(12);
+      startLiveAudioVisualizer(stream);
 
       recordTimerRef.current = window.setInterval(() => {
         setRecordSeconds((s) => {
@@ -1155,7 +1385,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       showToast({
         id: Date.now(),
         title: 'Need mic permission',
-        reply: 'Tap Allow to turn on your microphone, then hit Denzel again.',
+        reply: 'Tap Allow to turn on your microphone, or hold Denzel briefly to type instead.',
         changes: [],
         conflicts: [],
         conflictStatus: 'kept',
@@ -1215,7 +1445,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
 
     try {
       const base64 = await blobToBase64(blob);
-      await sendVoiceToDenzel(base64, finalMime);
+      await sendToDenzel({ audioBase64: base64, audioMimeType: finalMime });
     } catch (err) {
       setOrbPhase('idle');
       showToast({
@@ -1230,6 +1460,23 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         isError: true,
       });
     }
+  };
+
+  const handleSendTypedCommand = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = typeDraft.trim();
+    if (!clean) return;
+    setTypeDraft('');
+    void sendToDenzel({ text: clean });
+  };
+
+  const handleSaveFixAndLearn = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!fixWrong.trim() || !fixRight.trim()) return;
+    recordDenzelCorrection(fixWrong.trim(), fixRight.trim(), fixField || 'Work / Site');
+    setFixSavedMsg('Saved! Denzel will use this next time.');
+    setFixOpen(false);
+    hapticTap(14);
   };
 
   const handleOrbTap = () => {
@@ -1247,20 +1494,23 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   };
 
   const handleRetryPending = () => {
-    const saved = pendingRetryAudioRef.current;
+    const saved = pendingRetryPayloadRef.current;
     if (!saved) return;
-    void sendVoiceToDenzel(saved.base64, saved.mimeType);
+    void sendToDenzel(saved);
   };
 
   const handleResolveConflict = (overwrite: boolean) => {
     if (!resultToast || resultToast.conflictStatus !== 'pending') return;
     if (overwrite) {
-      const { nextSheet, changed } = applyConflictPatchesToSheet(
+      const { nextSheet, changed, aiPatches } = applyConflictPatchesToSheet(
         sheetRef.current,
         resultToast.conflicts
       );
       if (changed) {
         onUpdateSheet(nextSheet);
+        if (aiPatches.length > 0) {
+          onAiPatchedFields?.(aiPatches);
+        }
       }
     }
     clearTimers();
@@ -1394,6 +1644,14 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             </button>
           </div>
 
+          {resultToast.transcript && (
+            <p className={`text-[11px] italic leading-snug ${
+              resultToast.isChat ? 'text-white/75' : 'text-slate-500 dark:text-slate-400'
+            }`}>
+              Heard: &ldquo;{resultToast.transcript}&rdquo;
+            </p>
+          )}
+
           <p
             className={`${
               resultToast.isLockout
@@ -1407,6 +1665,13 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           >
             {resultToast.reply}
           </p>
+
+          {resultToast.sanityWarning && (
+            <div className="rounded-xl border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/40 px-2.5 py-1.5 flex items-start gap-1.5 text-[11px] font-bold text-amber-900 dark:text-amber-200">
+              <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>{resultToast.sanityWarning}</span>
+            </div>
+          )}
 
           {resultToast.isLockout && cooldownSeconds > 0 && (
             <p className="text-[11px] font-bold text-rose-700 dark:text-rose-300">
@@ -1460,8 +1725,67 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             </div>
           )}
 
-          {/* Quick Retry, Undo & Check/Share Action Row */}
-          {(resultToast.canRetry || resultToast.canUndo || resultToast.action !== 'none') && (
+          {/* Inline Fix & Learn teaching form */}
+          {fixOpen && (
+            <form
+              onSubmit={handleSaveFixAndLearn}
+              className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 p-2.5 space-y-1.5"
+            >
+              <div className="text-[11px] font-extrabold text-slate-700 dark:text-slate-200 flex items-center gap-1">
+                <GraduationCap className="w-3.5 h-3.5 text-[#162d4b] dark:text-amber-400 shrink-0" />
+                <span>Teach Denzel the right spelling / word</span>
+              </div>
+              <input
+                type="text"
+                maxLength={160}
+                value={fixWrong}
+                onChange={(e) => setFixWrong(e.target.value)}
+                placeholder="What Denzel wrote / heard"
+                aria-label="Wrong value"
+                className="w-full min-h-[34px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs"
+              />
+              <input
+                type="text"
+                maxLength={160}
+                value={fixRight}
+                onChange={(e) => setFixRight(e.target.value)}
+                placeholder="What it should be (e.g. Tesco Express)"
+                aria-label="Correct value"
+                autoFocus
+                className="w-full min-h-[34px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-semibold"
+              />
+              <div className="flex items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setFixOpen(false)}
+                  className="min-h-[30px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 text-[11px] font-bold text-slate-600 dark:text-slate-300 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={!fixWrong.trim() || !fixRight.trim()}
+                  className="min-h-[30px] px-3 rounded-lg bg-[#162d4b] hover:bg-[#1e3d66] disabled:opacity-40 text-white text-[11px] font-extrabold cursor-pointer"
+                >
+                  Save Fix
+                </button>
+              </div>
+            </form>
+          )}
+
+          {fixSavedMsg && (
+            <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+              {fixSavedMsg}
+            </p>
+          )}
+
+          {/* Quick Retry, Undo, Reply, Fix & Learn, Brain & Action Row */}
+          {(resultToast.canRetry ||
+            resultToast.canUndo ||
+            resultToast.action !== 'none' ||
+            resultToast.isSortedSuccess ||
+            resultToast.isChat ||
+            resultToast.isRepeat) && (
             <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
               {resultToast.canRetry && (
                 <button
@@ -1484,6 +1808,57 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                 >
                   <RotateCcw className="w-3 h-3" />
                   <span>Undo</span>
+                </button>
+              )}
+              {(resultToast.isSortedSuccess || resultToast.isChat || resultToast.isRepeat) && (
+                <button
+                  type="button"
+                  onClick={openQuietTypePrompt}
+                  className={`min-h-[32px] px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer ${
+                    resultToast.isChat
+                      ? 'border-white/25 bg-white/10 text-white hover:bg-white/20'
+                      : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <Keyboard className="w-3 h-3" />
+                  <span>Reply</span>
+                </button>
+              )}
+              {(resultToast.isSortedSuccess || resultToast.transcript) && !fixOpen && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (toastDismissTimerRef.current !== null) {
+                      window.clearTimeout(toastDismissTimerRef.current);
+                      toastDismissTimerRef.current = null;
+                    }
+                    setFixOpen(true);
+                  }}
+                  className={`min-h-[32px] px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer ${
+                    resultToast.isChat
+                      ? 'border-amber-400/50 bg-amber-400/15 text-amber-200'
+                      : 'border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/35 text-amber-800 dark:text-amber-300'
+                  }`}
+                >
+                  <GraduationCap className="w-3 h-3" />
+                  <span>Fix &amp; Learn</span>
+                </button>
+              )}
+              {onOpenBrain && (resultToast.isSortedSuccess || resultToast.isChat) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResultToast(null);
+                    onOpenBrain();
+                  }}
+                  className={`min-h-[32px] px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer ${
+                    resultToast.isChat
+                      ? 'border-white/25 bg-white/10 text-white hover:bg-white/20'
+                      : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <Brain className="w-3 h-3" />
+                  <span>Brain</span>
                 </button>
               )}
               {(resultToast.action === 'share' ||
@@ -1531,9 +1906,51 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         </div>
       )}
 
-      {/* Draggable Multifunctional Denzel Orb */}
+      {/* Quiet Type-to-Denzel Floating Input Bar */}
+      {typePromptOpen && (
+        <form
+          onSubmit={handleSendTypedCommand}
+          style={{
+            bottom:
+              keyboardOffset > 40
+                ? `${keyboardOffset + 8}px`
+                : 'calc(66px + env(safe-area-inset-bottom, 0px))',
+          }}
+          className="fixed left-2.5 right-2.5 sm:left-1/2 sm:-translate-x-1/2 sm:w-full sm:max-w-md z-[63] rounded-2xl bg-white dark:bg-slate-900 border border-[#162d4b]/25 dark:border-amber-500/40 shadow-2xl p-2 flex items-center gap-1.5"
+        >
+          <Keyboard className="w-4 h-4 text-[#162d4b] dark:text-amber-400 shrink-0 ml-1" />
+          <input
+            type="text"
+            value={typeDraft}
+            onChange={(e) => setTypeDraft(e.target.value)}
+            placeholder="Tell Denzel (e.g. Mon-Thu 7-7 Tesco, or Remember...)"
+            aria-label="Type command for Denzel"
+            autoFocus
+            className="flex-1 min-w-0 min-h-[38px] px-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#162d4b] dark:focus:ring-amber-400"
+          />
+          <button
+            type="submit"
+            disabled={!typeDraft.trim()}
+            aria-label="Send to Denzel"
+            className="min-h-[38px] px-3 rounded-xl bg-[#162d4b] hover:bg-[#1e3d66] disabled:opacity-40 text-white text-xs font-extrabold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+          >
+            <Send className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setTypePromptOpen(false)}
+            aria-label="Close type bar"
+            className="min-h-[38px] min-w-[34px] rounded-xl flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </form>
+      )}
+
+      {/* Draggable Multifunctional Denzel Orb (Tap: Voice · Hold: Quiet Type · Drag: Move) */}
       <button
         type="button"
+        title="Tap to speak · Hold briefly to type · Drag to move"
         aria-label={
           orbPhase === 'recording'
             ? 'Stop recording and run'
@@ -1546,6 +1963,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         onPointerDown={(e) => {
           if (e.pointerType === 'mouse' && e.button !== 0) return;
           suppressNextClickRef.current = false;
+          cancelTypeHoldTimer();
           dragRef.current = {
             pointerId: e.pointerId,
             startX: e.clientX,
@@ -1555,6 +1973,16 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             moved: false,
           };
           setDragging(true);
+          if (phaseRef.current === 'idle' || phaseRef.current === 'sorted') {
+            typeHoldTimerRef.current = window.setTimeout(() => {
+              typeHoldTimerRef.current = null;
+              if (dragRef.current && !dragRef.current.moved) {
+                suppressNextClickRef.current = true;
+                hapticTap(16);
+                openQuietTypePrompt();
+              }
+            }, 460);
+          }
           try {
             e.currentTarget.setPointerCapture(e.pointerId);
           } catch {
@@ -1568,12 +1996,14 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           const dy = e.clientY - d.startY;
           if (!d.moved && Math.hypot(dx, dy) > 8) {
             d.moved = true;
+            cancelTypeHoldTimer();
           }
           if (d.moved) {
             setPos(clampOrbPosition({ x: d.originX + dx, y: d.originY + dy }));
           }
         }}
         onPointerUp={(e) => {
+          cancelTypeHoldTimer();
           const d = dragRef.current;
           dragRef.current = null;
           setDragging(false);
@@ -1596,6 +2026,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           }
         }}
         onPointerCancel={() => {
+          cancelTypeHoldTimer();
           dragRef.current = null;
           setDragging(false);
         }}
@@ -1632,8 +2063,12 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         >
           {orbPhase === 'recording' ? (
             <div className="flex items-center justify-center gap-[3px] h-[18px]">
-              {WAVE_BAR_CLASSES.map((cls, idx) => (
-                <span key={`wb-${idx}`} className={`w-[3px] rounded-full bg-white ${cls}`} />
+              {audioLevels.map((lvl, idx) => (
+                <span
+                  key={`wb-${idx}`}
+                  style={{ height: `${Math.round(5 + lvl * 13)}px` }}
+                  className="w-[3px] rounded-full bg-white transition-[height] duration-75"
+                />
               ))}
             </div>
           ) : cooldownSeconds > 0 ? (

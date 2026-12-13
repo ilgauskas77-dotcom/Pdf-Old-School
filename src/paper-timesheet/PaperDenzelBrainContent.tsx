@@ -1,0 +1,248 @@
+import React, { useEffect, useState } from 'react';
+import { Brain, MessageSquareOff, Plus, Sparkles, Trash2 } from 'lucide-react';
+import {
+  DENZEL_BRAIN_UPDATED_EVENT,
+  clearDenzelChatHistory,
+  loadDenzelChatHistory,
+  loadDenzelCorrections,
+  loadDenzelMemoryList,
+  recordDenzelCorrection,
+  saveDenzelCorrections,
+  saveDenzelMemoryList,
+} from './storage';
+import type { DenzelCorrection } from './types';
+
+interface PaperDenzelBrainContentProps {
+  open: boolean;
+}
+
+export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = ({ open }) => {
+  const [memory, setMemory] = useState<string[]>(() => loadDenzelMemoryList());
+  const [corrections, setCorrections] = useState<DenzelCorrection[]>(() => loadDenzelCorrections());
+  const [chatCount, setChatCount] = useState<number>(() => loadDenzelChatHistory().length);
+
+  const [newRule, setNewRule] = useState('');
+  const [wrongInput, setWrongInput] = useState('');
+  const [rightInput, setRightInput] = useState('');
+
+  const syncFromStorage = () => {
+    setMemory(loadDenzelMemoryList());
+    setCorrections(loadDenzelCorrections());
+    setChatCount(loadDenzelChatHistory().length);
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    syncFromStorage();
+    window.addEventListener(DENZEL_BRAIN_UPDATED_EVENT, syncFromStorage);
+    return () => window.removeEventListener(DENZEL_BRAIN_UPDATED_EVENT, syncFromStorage);
+  }, [open]);
+
+  const handleAddRule = () => {
+    const clean = newRule.trim().slice(0, 180);
+    if (!clean) return;
+    const exists = memory.some((m) => m.toLowerCase() === clean.toLowerCase());
+    if (!exists) {
+      const next = [clean, ...memory].slice(0, 50);
+      setMemory(next);
+      saveDenzelMemoryList(next);
+    }
+    setNewRule('');
+  };
+
+  const handleDeleteRule = (idx: number) => {
+    const next = memory.filter((_, i) => i !== idx);
+    setMemory(next);
+    saveDenzelMemoryList(next);
+  };
+
+  const handleAddCorrection = () => {
+    const w = wrongInput.trim().slice(0, 160);
+    const r = rightInput.trim().slice(0, 160);
+    if (!w || !r) return;
+    const next = recordDenzelCorrection(w, r, 'Manual');
+    setCorrections(next);
+    setWrongInput('');
+    setRightInput('');
+  };
+
+  const handleDeleteCorrection = (id: string) => {
+    const next = corrections.filter((c) => c.id !== id);
+    setCorrections(next);
+    saveDenzelCorrections(next);
+  };
+
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-3">
+      {/* Header status + clear conversation context */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 px-3 py-2 flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+            <Brain className="w-3.5 h-3.5 text-[#162d4b] dark:text-amber-400 shrink-0" />
+            <span>Denzel Self-Learning Brain</span>
+          </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+            {memory.length} rules · {corrections.length} learned fixes · {chatCount} chat turns
+          </p>
+        </div>
+        {chatCount > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              clearDenzelChatHistory();
+              setChatCount(0);
+            }}
+            className="min-h-[30px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer shrink-0"
+          >
+            <MessageSquareOff className="w-3 h-3" />
+            <span>Reset chat</span>
+          </button>
+        )}
+      </div>
+
+      {/* Section 1: Learned Mistake Fixes */}
+      <section className="space-y-2">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+            <span>Learned Mistakes & Fixes</span>
+          </h3>
+          <span className="text-[10px] font-semibold text-slate-400">Auto + manual</span>
+        </div>
+
+        <div className="grid grid-cols-[1fr_1fr_auto] gap-1.5">
+          <input
+            type="text"
+            maxLength={120}
+            value={wrongInput}
+            onChange={(e) => setWrongInput(e.target.value)}
+            placeholder="Heard / wrong..."
+            aria-label="Wrong or misheard phrase"
+            className="min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium"
+          />
+          <input
+            type="text"
+            maxLength={120}
+            value={rightInput}
+            onChange={(e) => setRightInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleAddCorrection();
+            }}
+            placeholder="Always mean..."
+            aria-label="Correct value"
+            className="min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium"
+          />
+          <button
+            type="button"
+            disabled={!wrongInput.trim() || !rightInput.trim()}
+            onClick={handleAddCorrection}
+            aria-label="Teach correction"
+            className="min-h-[36px] px-2.5 rounded-xl bg-[#162d4b] hover:bg-[#1e3d66] disabled:opacity-40 text-white text-xs font-bold inline-flex items-center justify-center cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+          </button>
+        </div>
+
+        {corrections.length === 0 ? (
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 rounded-xl border border-dashed border-slate-200 dark:border-slate-700 px-3 py-2">
+            When you fix a cell Denzel just filled, or tap &ldquo;Fix &amp; Learn&rdquo; on his
+            transcript, it appears here automatically.
+          </p>
+        ) : (
+          <div className="space-y-1.5">
+            {corrections.map((c) => (
+              <div
+                key={c.id}
+                className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/70 px-2.5 py-1.5 flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0 text-[11px] leading-snug">
+                  <span className="line-through text-rose-600 dark:text-rose-400 font-semibold">
+                    {c.wrongValue}
+                  </span>{' '}
+                  <span className="text-slate-400">→</span>{' '}
+                  <span className="font-extrabold text-emerald-700 dark:text-emerald-300">
+                    {c.rightValue}
+                  </span>
+                  <span className="ml-1.5 text-[10px] font-semibold text-slate-400">
+                    ({c.fieldLabel}
+                    {c.hits && c.hits > 1 ? ` ×${c.hits}` : ''})
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteCorrection(c.id)}
+                  aria-label="Delete correction"
+                  className="min-h-[28px] min-w-[28px] rounded-lg flex items-center justify-center text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Section 2: Saved Rules / Memory */}
+      <section className="space-y-2">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-extrabold text-slate-900 dark:text-white">
+            Saved Rules &amp; Preferences
+          </h3>
+          <span className="text-[10px] font-semibold text-slate-400">{memory.length}/50</span>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <input
+            type="text"
+            maxLength={180}
+            value={newRule}
+            onChange={(e) => setNewRule(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleAddRule();
+            }}
+            placeholder="e.g. Foreman at Hull is always Tomas"
+            aria-label="Add rule to Denzel memory"
+            className="flex-1 min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium"
+          />
+          <button
+            type="button"
+            disabled={!newRule.trim()}
+            onClick={handleAddRule}
+            aria-label="Save rule"
+            className="min-h-[36px] px-3 rounded-xl bg-[#162d4b] hover:bg-[#1e3d66] disabled:opacity-40 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add</span>
+          </button>
+        </div>
+
+        {memory.length === 0 ? (
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 rounded-xl border border-dashed border-slate-200 dark:border-slate-700 px-3 py-2">
+            No custom rules yet. Say &ldquo;Atsimink / Remember...&rdquo; or add one above.
+          </p>
+        ) : (
+          <div className="space-y-1.5">
+            {memory.map((rule, idx) => (
+              <div
+                key={`${idx}-${rule.slice(0, 12)}`}
+                className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/70 px-2.5 py-1.5 flex items-center justify-between gap-2"
+              >
+                <span className="text-xs font-medium text-slate-800 dark:text-slate-100 leading-snug">
+                  {rule}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteRule(idx)}
+                  aria-label="Delete rule"
+                  className="min-h-[28px] min-w-[28px] rounded-lg flex items-center justify-center text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+};

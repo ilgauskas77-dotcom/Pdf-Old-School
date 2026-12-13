@@ -69,3 +69,22 @@ export interface PaperMissingItem {
   field?: keyof PaperDayRow;
   isEmptyRow?: boolean;
 }
+
+export type PaperViewMode = 'sheet' | 'cards';
+
+export interface DenzelCorrection {
+  id: string;
+  wrongValue: string;
+  rightValue: string;
+  fieldLabel: string;
+  createdAt: string;
+  hits?: number;
+}
+
+export interface DenzelChatTurn {
+  role: 'user' | 'denzel';
+  text: string;
+  summary?: string;
+  timestamp: number;
+}
+

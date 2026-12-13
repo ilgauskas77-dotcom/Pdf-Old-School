@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Brain,
   Briefcase,
   Calculator,
   MapPin,
@@ -8,6 +9,7 @@ import {
   Sun,
   X,
 } from 'lucide-react';
+import { PaperDenzelBrainContent } from './PaperDenzelBrainContent';
 import {
   PaperWorkSitesContent,
   type WorkSlot,
@@ -24,7 +26,7 @@ import {
 } from './storage';
 import type { PaperDayRow, PaperSheetData, PaperThemeMode, PenInkColor } from './types';
 
-export type ToolTab = 'pay' | 'theme' | 'works' | 'sites';
+export type ToolTab = 'pay' | 'theme' | 'works' | 'sites' | 'brain';
 
 interface PaperToolsSheetProps {
   open: boolean;
@@ -152,6 +154,7 @@ export const PaperToolsSheet: React.FC<PaperToolsSheetProps> = ({
     { id: 'theme', label: 'Theme', icon: Moon },
     { id: 'works', label: 'Works', icon: Briefcase },
     { id: 'sites', label: 'Sites', icon: MapPin },
+    { id: 'brain', label: 'Brain', icon: Brain },
   ];
 
   const themeOptions: Array<{
@@ -164,7 +167,7 @@ export const PaperToolsSheet: React.FC<PaperToolsSheetProps> = ({
     { id: 'dark', label: 'Dark', icon: Moon },
   ];
 
-  const isExpandedListTab = tab === 'works' || tab === 'sites';
+  const isExpandedListTab = tab === 'works' || tab === 'sites' || tab === 'brain';
 
   return (
     <>
@@ -192,7 +195,7 @@ export const PaperToolsSheet: React.FC<PaperToolsSheetProps> = ({
               Tools
             </h2>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Pay, theme, works & sites
+              Pay, theme, works, sites &amp; Denzel brain
             </p>
           </div>
           <button
@@ -205,8 +208,8 @@ export const PaperToolsSheet: React.FC<PaperToolsSheetProps> = ({
           </button>
         </div>
 
-        {/* 4 Section Tabs */}
-        <div className="px-3.5 py-1.5 border-b border-slate-100 dark:border-slate-800 grid grid-cols-4 gap-1.5 shrink-0">
+        {/* 5 Section Tabs */}
+        <div className="px-2.5 py-1.5 border-b border-slate-100 dark:border-slate-800 grid grid-cols-5 gap-1 shrink-0">
           {tabs.map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -215,7 +218,7 @@ export const PaperToolsSheet: React.FC<PaperToolsSheetProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => handleSelectTab(item.id)}
-                className={`min-h-[34px] px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                className={`min-h-[34px] px-1 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
                   active
                     ? 'bg-[#162d4b] text-white dark:bg-amber-500 dark:text-slate-950'
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
@@ -228,7 +231,9 @@ export const PaperToolsSheet: React.FC<PaperToolsSheetProps> = ({
           })}
         </div>
 
-        {isExpandedListTab ? (
+        {tab === 'brain' ? (
+          <PaperDenzelBrainContent open={open} />
+        ) : isExpandedListTab ? (
           <PaperWorkSitesContent
             open={open}
             tab={tab === 'works' ? 'work' : 'sites'}

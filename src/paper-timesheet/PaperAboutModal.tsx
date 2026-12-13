@@ -70,8 +70,13 @@ export const PaperAboutModal: React.FC<PaperAboutModalProps> = ({ open, onClose 
                 from your saved lists.
               </li>
               <li>
+                <strong>Sheet &amp; Cards view:</strong> Switch between the full{' '}
+                <strong>Sheet</strong> and thumb-friendly <strong>Cards</strong> view anytime at the
+                top. Tapping any start/finish time opens a quick time bar above your keyboard.
+              </li>
+              <li>
                 <strong>Copy across days:</strong> Hold a filled box briefly and slide over other days
-                to copy.
+                to copy (or use 1-tap copy inside Cards view).
               </li>
               <li>
                 <strong>Clear a box:</strong> Hold a filled site, morning or afternoon work box
@@ -84,10 +89,12 @@ export const PaperAboutModal: React.FC<PaperAboutModalProps> = ({ open, onClose 
                 <strong>Foreman signature</strong>.
               </li>
               <li>
-                <strong>Denzel (AI Voice):</strong> Drag the floating <strong>Denzel</strong> button
-                anywhere on screen. Tap <strong>Denzel</strong> to record (or <strong>Atšaukti</strong>{' '}
-                to cancel), tap again to apply, or tap <strong>Stop</strong> while thinking. Offline
-                recordings can be retried with <strong>Pakartoti</strong>.
+                <strong>Denzel (AI Voice &amp; Type):</strong> Drag the floating{' '}
+                <strong>Denzel</strong> button anywhere on screen. Tap <strong>Denzel</strong> to
+                record, tap <strong>Stop record</strong> or the button again to apply, or{' '}
+                <strong>hold briefly</strong> without dragging to type silently. Tap{' '}
+                <strong>Fix &amp; Learn</strong> (or edit any field) to teach Denzel your names,
+                sites, and corrections permanently.
               </li>
             </ul>
           </section>
@@ -122,9 +129,9 @@ export const PaperAboutModal: React.FC<PaperAboutModalProps> = ({ open, onClose 
               <li>
                 <strong>Tools:</strong> Tap for <strong>Pay</strong> (hours, lodge & 20% CIS net
                 estimate), <strong>Theme</strong> (Light / Auto / Dark & Blue / Black pen),{' '}
-                <strong>Works</strong> (9 collapsed shopfitting categories + custom saved tasks) &{' '}
-                <strong>Sites</strong>; <strong>hold</strong> to open <strong>Works</strong>{' '}
-                directly.
+                <strong>Works</strong> (9 collapsed shopfitting categories + custom saved tasks),{' '}
+                <strong>Sites</strong> &amp; <strong>Brain</strong> (manage Denzel&apos;s saved rules
+                and learned fixes); <strong>hold</strong> to open <strong>Works</strong> directly.
               </li>
             </ul>
           </section>

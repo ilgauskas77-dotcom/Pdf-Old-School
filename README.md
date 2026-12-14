@@ -10,7 +10,7 @@ Standalone GranSheet (SPV Paper Timesheet) web app ready for **GitHub**, **Cloud
    - **Build command:** `npm run build`
    - **Build output directory:** `dist`
 4. Deploy — `public/_redirects` and `functions/api/assistant/parse.ts` are already configured.
-5. For **Denzel AI** (voice & text assistant): in Cloudflare Dashboard -> **Workers & Pages** -> your project -> **Settings** -> **Variables and Secrets**, add **`GEMINI_API_KEY`** (Secret), then redeploy.
+5. For **Denzel AI** (voice & text assistant): in Cloudflare Dashboard -> **Workers & Pages** -> your project -> **Settings** -> **Variables and Secrets**, add **`GROQ_API_KEY`** (recommended primary: Whisper + Llama 3.3) and/or **`GEMINI_API_KEY`** (automatic backup), then redeploy.
 
 ## Local / Static Build
 1. Run `npm install` and `npm run build`.

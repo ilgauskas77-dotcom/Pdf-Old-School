@@ -1,14 +1,19 @@
 interface CfPagesContext {
   env: {
+    GROQ_API_KEY?: string;
     GEMINI_API_KEY?: string;
   };
 }
 
 export const onRequestGet = async (context: CfPagesContext): Promise<Response> => {
+  const groqConfigured = Boolean(context.env.GROQ_API_KEY?.trim());
+  const geminiConfigured = Boolean(context.env.GEMINI_API_KEY?.trim());
   return new Response(
     JSON.stringify({
       ok: true,
-      aiConfigured: Boolean(context.env.GEMINI_API_KEY?.trim()),
+      aiConfigured: groqConfigured || geminiConfigured,
+      groqConfigured,
+      geminiConfigured,
     }),
     {
       status: 200,

@@ -1,4 +1,5 @@
 interface CfEnv {
+  GROQ_API_KEY?: string;
   GEMINI_API_KEY?: string;
 }
 
@@ -187,7 +188,12 @@ function normalizeDayUpdates(
   const normalized = dayUpdates
     .filter((u): u is Record<string, unknown> => Boolean(u && typeof u === 'object'))
     .map((item) => {
-      const nextItem = { ...item };
+      const nextItem: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(item)) {
+        if (v !== null && v !== undefined) {
+          nextItem[k] = v;
+        }
+      }
       if (typeof nextItem.location === 'string' && nextItem.location.trim()) {
         nextItem.location = normalizeSiteLocation(nextItem.location);
       }
@@ -401,8 +407,9 @@ const ASSISTANT_MODEL_CHAIN: Array<{
   model: string;
   thinkingLevel: 'LOW' | 'MINIMAL';
 }> = [
-  { model: 'gemini-4-hydrogen', thinkingLevel: 'LOW' },
   { model: 'gemini-3.5-flash-lite', thinkingLevel: 'MINIMAL' },
+  { model: 'gemini-3.5-flash-lite', thinkingLevel: 'MINIMAL' },
+  { model: 'gemini-4-hydrogen', thinkingLevel: 'LOW' },
 ];
 
 class GeminiHttpError extends Error {
@@ -516,13 +523,179 @@ async function callGeminiWithFallback(
   throw lastError;
 }
 
+const GROQ_CHAT_MODEL = 'llama-3.3-70b-versatile';
+const GROQ_WHISPER_MODEL = 'whisper-large-v3-turbo';
+
+class GroqHttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function audioExtFromMime(mime: string): string {
+  const map: Record<string, string> = {
+    'audio/webm': 'webm',
+    'audio/mp4': 'mp4',
+    'audio/m4a': 'm4a',
+    'audio/x-m4a': 'm4a',
+    'audio/aac': 'm4a',
+    'audio/mpeg': 'mp3',
+    'audio/mp3': 'mp3',
+    'audio/wav': 'wav',
+    'audio/ogg': 'ogg',
+    'audio/flac': 'flac',
+  };
+  return map[mime] || 'webm';
+}
+
+function base64ToBlob(base64: string, mimeType: string): Blob {
+  const cleanB64 = base64.replace(/^data:[^;]+;base64,/i, '').trim();
+  const binary = atob(cleanB64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes.buffer as ArrayBuffer], { type: mimeType });
+}
+
+async function transcribeWithGroq(
+  groqApiKey: string,
+  audioBase64: string,
+  audioMimeType: string
+): Promise<string> {
+  const form = new FormData();
+  form.append('file', base64ToBlob(audioBase64, audioMimeType), `voice.${audioExtFromMime(audioMimeType)}`);
+  form.append('model', GROQ_WHISPER_MODEL);
+  form.append('response_format', 'json');
+  form.append('temperature', '0');
+  form.append(
+    'prompt',
+    'GranSheet timesheet voice command in Lithuanian and English: Spar, Iceland, Cognita, Hull, Leeds, York, Birmingham, Manchester, job number 5620, foreman, gaffer, gafė, boss, employee, week commencing, last week, last Monday, standard week, long week, lodge 50, AM, PM, signature please, check, preview, share.'
+  );
+
+  const resp = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${groqApiKey}` },
+    body: form,
+  });
+
+  const data = (await resp.json().catch(() => ({}))) as {
+    text?: string;
+    error?: { message?: string };
+  };
+  if (!resp.ok) {
+    throw new GroqHttpError(resp.status, data.error?.message || `Groq Whisper error (${resp.status})`);
+  }
+  return typeof data.text === 'string' ? data.text.trim() : '';
+}
+
+const GROQ_JSON_CONTRACT = `
+OUTPUT STRICT VALID JSON OBJECT ONLY (no markdown, no explanation) with these keys:
+{
+  "understood": boolean,
+  "intentType": "timesheet" | "chat" | "unclear",
+  "weekTemplate": "none" | "standard" | "long",
+  "transcript": string,
+  "sanityWarning": string,
+  "isCorrectionToLastTurn": boolean,
+  "correctionLearn": { "wrongValue": string, "rightValue": string, "fieldLabel": string },
+  "reply": string,
+  "action": "none" | "check" | "share" | "preview" | "signature",
+  "memorySave": string[],
+  "memoryForget": string[],
+  "headerUpdates": {
+    "employee": string,
+    "foreman": string,
+    "weekOffset": integer,
+    "weekCommencing": string
+  },
+  "dayUpdates": [
+    {
+      "dayIndex": integer,
+      "start": string,
+      "finish": string,
+      "lodge": string,
+      "hours": string,
+      "location": string,
+      "amWork": string,
+      "pmWork": string,
+      "clearDay": boolean,
+      "clearJobs": boolean,
+      "overwriteConfirmed": boolean
+    }
+  ]
+}
+JSON RULES:
+- Always include "understood", "intentType", "transcript", "reply", and "dayUpdates" ([] if none).
+- Omit optional fields instead of emitting null or empty strings.
+- dayIndex MUST be an integer 0..6 (0=Mon..6=Sun).
+- weekOffset MUST be an integer (-3..1) for relative weeks ("last week" -> -1, "this week" -> 0).`;
+
+async function callGroqChatJson(
+  groqApiKey: string,
+  systemInstruction: string,
+  userMessage: string
+): Promise<Record<string, unknown>> {
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${groqApiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: GROQ_CHAT_MODEL,
+          temperature: 0.1,
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: `${systemInstruction}\n${GROQ_JSON_CONTRACT}` },
+            { role: 'user', content: userMessage },
+          ],
+        }),
+      });
+
+      const data = (await resp.json().catch(() => ({}))) as {
+        choices?: Array<{ message?: { content?: string | null } }>;
+        error?: { message?: string };
+      };
+      if (!resp.ok) {
+        const msg = data.error?.message || `Groq API error (${resp.status})`;
+        if (attempt < 2 && (resp.status === 429 || resp.status >= 500)) {
+          await new Promise((r) => setTimeout(r, 350));
+          continue;
+        }
+        throw new GroqHttpError(resp.status, msg);
+      }
+
+      const rawContent = data.choices?.[0]?.message?.content ?? '';
+      return cleanModelJson(rawContent);
+    } catch (err) {
+      lastErr = err;
+      if (err instanceof GroqHttpError && err.status !== 429 && err.status < 500) {
+        throw err;
+      }
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 350));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
+
 export const onRequestPost = async (context: CfPagesContext): Promise<Response> => {
-  const apiKey = context.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
+  const groqApiKey = context.env.GROQ_API_KEY?.trim() || '';
+  const apiKey = context.env.GEMINI_API_KEY?.trim() || '';
+  if (!groqApiKey && !apiKey) {
     return jsonResponse(
       {
         error:
-          'GEMINI_API_KEY is not configured yet. Add GEMINI_API_KEY in Cloudflare Pages > Settings > Variables and Secrets, then redeploy.',
+          'No AI API key configured yet. Add GROQ_API_KEY or GEMINI_API_KEY in Cloudflare Pages > Settings > Variables and Secrets, then redeploy.',
       },
       500
     );
@@ -825,33 +998,85 @@ RULES:
       required: ['understood', 'reply', 'dayUpdates'],
     };
 
-    const userParts: Record<string, unknown>[] = [];
-    if (audioBase64 && audioMimeType) {
-      userParts.push({
-        inlineData: {
-          mimeType: audioMimeType,
-          data: audioBase64,
-        },
-      });
-    }
-    userParts.push({ text: contextText });
+    let spokenTranscript = '';
+    let parsed: Record<string, unknown> | null = null;
+    let groqErr: unknown = null;
 
-    const parsed = await callGeminiWithFallback(apiKey, (thinkingLevel) => ({
-      systemInstruction: {
-        parts: [{ text: systemInstruction }],
-      },
-      contents: [
-        {
-          role: 'user',
-          parts: userParts,
+    if (groqApiKey) {
+      try {
+        if (audioBase64 && audioMimeType) {
+          spokenTranscript = await transcribeWithGroq(groqApiKey, audioBase64, audioMimeType);
+          if (!spokenTranscript && !userText) {
+            return jsonResponse({
+              understood: false,
+              intentType: 'unclear',
+              reply: "Sorry, bab, didn't catch a peep there — give it another go!",
+              action: 'none',
+              dayUpdates: [],
+            });
+          }
+        }
+
+        const groqUserText = userText
+          ? `Message: ${userText}`
+          : `HeardVoiceCommand: "${spokenTranscript}"`;
+        const groqContextText = [
+          formatCompactSheetSummary('Current sheet', body.sheet),
+          lastWeekSummary,
+          statusSummary,
+          mondaySummary,
+          sitePresets.length ? `Sites: ${sitePresets.join(' | ')}` : '',
+          workPresets.length ? `Tasks: ${workPresets.join(' | ')}` : '',
+          memoryNotes.length ? `Memory: ${memoryNotes.join(' | ')}` : '',
+          correctionsList.length ? `PastCorrections: ${correctionsList.join(' | ')}` : '',
+          weeklyTemplatesList.length ? `WeeklyWorkTemplates:\n${weeklyTemplatesList.join('\n')}` : '',
+          learnedParts.length ? `UserHabits: ${learnedParts.join(' ; ')}` : '',
+          recentTurnsList.length ? `RecentConversation:\n  ${recentTurnsList.join('\n  ')}` : '',
+          groqUserText,
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        parsed = await callGroqChatJson(groqApiKey, systemInstruction, groqContextText);
+      } catch (err) {
+        groqErr = err;
+      }
+    }
+
+    if (!parsed) {
+      if (!apiKey) {
+        throw groqErr ?? new Error('Groq AI request failed.');
+      }
+
+      const userParts: Record<string, unknown>[] = [];
+      if (audioBase64 && audioMimeType) {
+        userParts.push({
+          inlineData: {
+            mimeType: audioMimeType,
+            data: audioBase64,
+          },
+        });
+      }
+      userParts.push({ text: contextText });
+
+      parsed = await callGeminiWithFallback(apiKey, (thinkingLevel) => ({
+        systemInstruction: {
+          parts: [{ text: systemInstruction }],
         },
-      ],
-      generationConfig: {
-        thinkingConfig: { thinkingLevel },
-        responseMimeType: 'application/json',
-        responseSchema: parseSchema,
-      },
-    }));
+        contents: [
+          {
+            role: 'user',
+            parts: userParts,
+          },
+        ],
+        generationConfig: {
+          thinkingConfig: { thinkingLevel },
+          responseMimeType: 'application/json',
+          responseSchema: parseSchema,
+        },
+      }));
+    }
+
     const fixedUpdates = normalizeDayUpdates(
       Array.isArray(parsed.dayUpdates) ? parsed.dayUpdates : [],
       body.sheet,
@@ -881,9 +1106,11 @@ RULES:
     const transcript =
       typeof parsed.transcript === 'string' && parsed.transcript.trim()
         ? parsed.transcript.trim().slice(0, 300)
-        : userText
-          ? userText.slice(0, 300)
-          : undefined;
+        : spokenTranscript
+          ? spokenTranscript.slice(0, 300)
+          : userText
+            ? userText.slice(0, 300)
+            : undefined;
     const sanityWarning =
       typeof parsed.sanityWarning === 'string' && parsed.sanityWarning.trim()
         ? parsed.sanityWarning.trim().slice(0, 220)
@@ -923,6 +1150,23 @@ RULES:
       dayUpdates: fixedUpdates,
     });
   } catch (err) {
+    if (err instanceof GroqHttpError) {
+      if (err.status === 401 || err.status === 403) {
+        return jsonResponse(
+          { error: 'Groq API key error. Please check your GROQ_API_KEY secret.' },
+          400
+        );
+      }
+      if (err.status === 429) {
+        return jsonResponse(
+          { error: 'Denzel’s line is flat out right now. Wait a couple seconds and tap Retry.' },
+          429
+        );
+      }
+      const safeStatus = err.status >= 400 && err.status < 500 && err.status !== 403 ? err.status : 500;
+      return jsonResponse({ error: err.message }, safeStatus);
+    }
+
     if (err instanceof GeminiHttpError) {
       if (err.status === 403 || err.message.includes('API_KEY_INVALID')) {
         return jsonResponse(
@@ -938,7 +1182,7 @@ RULES:
       }
       if (err.status === 503 || /high demand|overloaded|unavailable/i.test(err.message)) {
         return jsonResponse(
-          { error: 'Google AI models are busy right now. Wait a couple seconds and tap Retry.' },
+          { error: 'AI models are busy right now. Wait a couple seconds and tap Retry.' },
           503
         );
       }

@@ -1451,7 +1451,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     if (recordingModeRef.current !== 'handsfree' || autoStopTriggeredRef.current) {
       return false;
     }
-    if (hasSpokenRef.current && now - lastSpeechAtRef.current >= 1500) {
+    if (hasSpokenRef.current && now - lastSpeechAtRef.current >= 2600) {
       autoStopTriggeredRef.current = true;
       void handleStopRecordingAndRun();
       return true;

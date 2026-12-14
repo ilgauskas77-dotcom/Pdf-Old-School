@@ -287,14 +287,12 @@ function hapticTap(pattern: number | number[] = 12): void {
   }
 }
 
-function playReadyToSpeakCue(): void {
-  if (typeof window === 'undefined') return;
+function playCueOnContext(ctx: AudioContext | null): void {
+  if (!ctx || ctx.state === 'closed') return;
   try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    if (ctx.state === 'suspended') {
+      void ctx.resume();
+    }
     const now = ctx.currentTime;
 
     const osc = ctx.createOscillator();
@@ -311,14 +309,6 @@ function playReadyToSpeakCue(): void {
     gain.connect(ctx.destination);
     osc.start(now);
     osc.stop(now + 0.09);
-
-    window.setTimeout(() => {
-      try {
-        void ctx.close();
-      } catch {
-        // ignore close errors
-      }
-    }, 180);
   } catch {
     // ignore unsupported Web Audio
   }
@@ -747,8 +737,17 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
+  const vizStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const audioSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const audioAnalyserRef = useRef<AnalyserNode | null>(null);
+  const audioSilentGainRef = useRef<GainNode | null>(null);
   const audioRafRef = useRef<number | null>(null);
+  const silenceTimerRef = useRef<number | null>(null);
+  const visualizerActiveRef = useRef(false);
+  const selectedMimeRef = useRef('');
+  const lastVizUiUpdateRef = useRef(0);
+  const lastSilentStateRef = useRef(true);
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<number | null>(null);
@@ -763,6 +762,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const recordingStartedAtRef = useRef(0);
   const autoStopTriggeredRef = useRef(false);
   const startingRecordingRef = useRef(false);
+  const stoppingRecordingRef = useRef(false);
   const consecutiveFailCountRef = useRef(0);
   const lastRepeatBanterIdxRef = useRef(-1);
   const lastLockoutBanterIdxRef = useRef(-1);
@@ -803,19 +803,73 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   } | null>(null);
   const suppressNextClickRef = useRef(false);
 
+  const setPhaseSync = (next: OrbPhase) => {
+    phaseRef.current = next;
+    setOrbPhase(next);
+  };
+
+  const ensureUnlockedAudioContext = (): AudioContext | null => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return null;
+      if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+        audioCtxRef.current = new AudioCtx();
+      }
+      if (audioCtxRef.current.state === 'suspended') {
+        void audioCtxRef.current.resume().catch(() => {
+          // ignore resume errors before user gesture
+        });
+      }
+      return audioCtxRef.current;
+    } catch {
+      return null;
+    }
+  };
+
   const stopAudioVisualizer = () => {
+    visualizerActiveRef.current = false;
     if (audioRafRef.current !== null) {
       window.cancelAnimationFrame(audioRafRef.current);
       audioRafRef.current = null;
     }
-    if (audioCtxRef.current) {
+    if (silenceTimerRef.current !== null) {
+      window.clearInterval(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+    if (audioSourceRef.current) {
       try {
-        void audioCtxRef.current.close();
+        audioSourceRef.current.disconnect();
       } catch {
         // ignore
       }
-      audioCtxRef.current = null;
+      audioSourceRef.current = null;
     }
+    if (audioAnalyserRef.current) {
+      try {
+        audioAnalyserRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      audioAnalyserRef.current = null;
+    }
+    if (audioSilentGainRef.current) {
+      try {
+        audioSilentGainRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      audioSilentGainRef.current = null;
+    }
+    if (vizStreamRef.current) {
+      if (vizStreamRef.current !== mediaStreamRef.current) {
+        vizStreamRef.current.getTracks().forEach((track) => track.stop());
+      }
+      vizStreamRef.current = null;
+    }
+    lastSilentStateRef.current = true;
     setAudioLevels(DEFAULT_AUDIO_LEVELS);
     setIsSpeechSilent(true);
   };
@@ -876,7 +930,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     stopMediaTracks();
     audioChunksRef.current = [];
     setRecordSeconds(0);
-    setOrbPhase('idle');
+    setPhaseSync('idle');
     hapticTap(10);
   };
 
@@ -886,7 +940,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
     }
-    setOrbPhase('idle');
+    setPhaseSync('idle');
     hapticTap(10);
   };
 
@@ -976,6 +1030,14 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       cancelVoiceHoldTimer();
       isHoldActiveRef.current = false;
       stopMediaTracks();
+      if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
+        try {
+          void audioCtxRef.current.close();
+        } catch {
+          // ignore
+        }
+        audioCtxRef.current = null;
+      }
       clearTimers();
       if (cooldownTimerRef.current !== null) {
         window.clearInterval(cooldownTimerRef.current);
@@ -1385,75 +1447,153 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     }
   };
 
+  const checkHandsfreeAutoStop = (now: number): boolean => {
+    if (recordingModeRef.current !== 'handsfree' || autoStopTriggeredRef.current) {
+      return false;
+    }
+    if (hasSpokenRef.current && now - lastSpeechAtRef.current >= 1550) {
+      autoStopTriggeredRef.current = true;
+      void handleStopRecordingAndRun();
+      return true;
+    }
+    if (!hasSpokenRef.current && now - recordingStartedAtRef.current >= 5500) {
+      autoStopTriggeredRef.current = true;
+      void handleStopRecordingAndRun();
+      return true;
+    }
+    return false;
+  };
+
   const startLiveAudioVisualizer = (stream: MediaStream) => {
+    stopAudioVisualizer();
+    visualizerActiveRef.current = true;
+
+    const startSilenceFallbackTimer = () => {
+      silenceTimerRef.current = window.setInterval(() => {
+        if (!visualizerActiveRef.current || phaseRef.current !== 'recording') return;
+        checkHandsfreeAutoStop(Date.now());
+      }, 150);
+    };
+
     try {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
-      const source = ctx.createMediaStreamSource(stream);
+      const ctx = ensureUnlockedAudioContext();
+      if (!ctx) {
+        startSilenceFallbackTimer();
+        return;
+      }
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {
+          // ignore
+        });
+      }
+
+      const vizStream = typeof stream.clone === 'function' ? stream.clone() : stream;
+      vizStreamRef.current = vizStream;
+
+      const source = ctx.createMediaStreamSource(vizStream);
       const analyser = ctx.createAnalyser();
-      analyser.fftSize = 128;
-      analyser.smoothingTimeConstant = 0.65;
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.55;
+
+      // Connect through a zero-gain node to destination so iOS Safari/WebKit actively pulls the analyser
+      const silentGain = ctx.createGain();
+      silentGain.gain.value = 0;
+
       source.connect(analyser);
-      audioCtxRef.current = ctx;
+      analyser.connect(silentGain);
+      silentGain.connect(ctx.destination);
 
-      const dataArray = new Uint8Array(analyser.frequencyBinCount);
-      const tick = () => {
-        if (!audioCtxRef.current || phaseRef.current !== 'recording') return;
-        analyser.getByteFrequencyData(dataArray);
+      audioSourceRef.current = source;
+      audioAnalyserRef.current = analyser;
+      audioSilentGainRef.current = silentGain;
 
-        let sum = 0;
-        let peak = 0;
-        const binCount = Math.min(28, dataArray.length);
-        for (let i = 2; i < binCount; i++) {
-          const val = dataArray[i] ?? 0;
-          sum += val;
-          if (val > peak) peak = val;
+      const freqData = new Uint8Array(analyser.frequencyBinCount);
+      const timeData = new Uint8Array(analyser.fftSize);
+      lastVizUiUpdateRef.current = 0;
+      lastSilentStateRef.current = true;
+
+      const sampleAndRender = () => {
+        if (!visualizerActiveRef.current || phaseRef.current !== 'recording') return;
+        if (ctx.state === 'suspended') {
+          void ctx.resume().catch(() => {
+            // ignore
+          });
         }
-        const avg = binCount > 2 ? sum / (binCount - 2) : 0;
+
+        analyser.getByteTimeDomainData(timeData);
+        analyser.getByteFrequencyData(freqData);
+
+        let sqSum = 0;
+        let timePeak = 0;
+        for (let i = 0; i < timeData.length; i++) {
+          const dev = Math.abs((timeData[i] ?? 128) - 128) / 128;
+          sqSum += dev * dev;
+          if (dev > timePeak) timePeak = dev;
+        }
+        const rms = timeData.length > 0 ? Math.sqrt(sqSum / timeData.length) : 0;
+
+        let freqSum = 0;
+        let freqPeak = 0;
+        const binCount = Math.min(28, freqData.length);
+        for (let i = 1; i < binCount; i++) {
+          const val = freqData[i] ?? 0;
+          freqSum += val;
+          if (val > freqPeak) freqPeak = val;
+        }
+        const freqAvg = binCount > 1 ? freqSum / (binCount - 1) : 0;
+
         const now = Date.now();
-        const isSpeakingNow = peak > 36 || avg > 18;
+        const elapsedMs = now - recordingStartedAtRef.current;
+        const isSpeakingNow =
+          elapsedMs >= 160 && (rms > 0.016 || timePeak > 0.055 || freqPeak > 28 || freqAvg > 12);
 
         if (isSpeakingNow) {
           hasSpokenRef.current = true;
           lastSpeechAtRef.current = now;
         }
 
-        const withinHangover = now - lastSpeechAtRef.current < 280;
-        const showDots = !isSpeakingNow && (!hasSpokenRef.current || !withinHangover);
+        const withinHangover = hasSpokenRef.current && now - lastSpeechAtRef.current < 280;
+        const showDots = !isSpeakingNow && !withinHangover;
 
-        if (showDots) {
-          setIsSpeechSilent(true);
-          setAudioLevels(DEFAULT_AUDIO_LEVELS);
-        } else {
-          setIsSpeechSilent(false);
-          const bands = [2, 4, 7, 11, 16, 22].map((bin) => {
-            const val = dataArray[bin] ?? 0;
-            return Math.min(1, Math.max(0.16, val / 175));
-          });
-          setAudioLevels(bands);
-        }
-
-        if (recordingModeRef.current === 'handsfree' && !autoStopTriggeredRef.current) {
-          if (hasSpokenRef.current && now - lastSpeechAtRef.current >= 1900) {
-            autoStopTriggeredRef.current = true;
-            void handleStopRecordingAndRun();
-            return;
-          }
-          if (!hasSpokenRef.current && now - recordingStartedAtRef.current >= 5500) {
-            autoStopTriggeredRef.current = true;
-            void handleStopRecordingAndRun();
-            return;
+        if (now - lastVizUiUpdateRef.current >= 45 || showDots !== lastSilentStateRef.current) {
+          lastVizUiUpdateRef.current = now;
+          lastSilentStateRef.current = showDots;
+          if (showDots) {
+            setIsSpeechSilent(true);
+            setAudioLevels(DEFAULT_AUDIO_LEVELS);
+          } else {
+            setIsSpeechSilent(false);
+            const rmsBoost = Math.min(1, rms * 6.5);
+            const weights = [0.78, 0.95, 1.0, 1.0, 0.92, 0.74];
+            const bands = [1, 2, 4, 7, 11, 16].map((bin, idx) => {
+              const freqVal = (freqData[bin] ?? 0) / 160;
+              const combined = Math.max(freqVal, rmsBoost * (weights[idx] ?? 0.85));
+              return Math.min(1, Math.max(0.18, combined));
+            });
+            setAudioLevels(bands);
           }
         }
 
-        audioRafRef.current = window.requestAnimationFrame(tick);
+        checkHandsfreeAutoStop(now);
       };
+
+      // Run both rAF (smooth bars) and interval (reliable silence sampling & auto-stop even if rAF throttles on iOS)
+      const tick = () => {
+        if (!visualizerActiveRef.current || phaseRef.current !== 'recording') return;
+        sampleAndRender();
+        if (visualizerActiveRef.current && phaseRef.current === 'recording') {
+          audioRafRef.current = window.requestAnimationFrame(tick);
+        }
+      };
+
+      silenceTimerRef.current = window.setInterval(() => {
+        if (!visualizerActiveRef.current || phaseRef.current !== 'recording') return;
+        sampleAndRender();
+      }, 140);
+
       audioRafRef.current = window.requestAnimationFrame(tick);
     } catch {
-      // Fallback to default wave dots if AudioContext is unavailable
+      startSilenceFallbackTimer();
     }
   };
 
@@ -1468,6 +1608,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     recordingModeRef.current = mode;
     hasSpokenRef.current = false;
     autoStopTriggeredRef.current = false;
+    stoppingRecordingRef.current = false;
     setTypePromptOpen(false);
 
     if (cooldownSecondsRef.current > 0) {
@@ -1492,7 +1633,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
 
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       isHoldActiveRef.current = false;
-      setOrbPhase('idle');
+      setPhaseSync('idle');
       showToast({
         id: Date.now(),
         title: 'Mic not supported',
@@ -1508,6 +1649,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       return;
     }
 
+    const unlockedCtx = ensureUnlockedAudioContext();
     startingRecordingRef.current = true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -1515,21 +1657,22 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
 
       if (mode === 'hold' && !isHoldActiveRef.current) {
         stream.getTracks().forEach((track) => track.stop());
-        setOrbPhase('idle');
+        setPhaseSync('idle');
         return;
       }
 
-      playReadyToSpeakCue();
+      playCueOnContext(unlockedCtx ?? ensureUnlockedAudioContext());
       hapticTap([24, 34, 24]);
       await new Promise((resolve) => window.setTimeout(resolve, 90));
 
       if (mode === 'hold' && !isHoldActiveRef.current) {
         stream.getTracks().forEach((track) => track.stop());
-        setOrbPhase('idle');
+        setPhaseSync('idle');
         return;
       }
 
       const mimeType = pickSupportedAudioMimeType();
+      selectedMimeRef.current = mimeType;
       const options: MediaRecorderOptions = { audioBitsPerSecond: 16000 };
       if (mimeType) options.mimeType = mimeType;
 
@@ -1569,7 +1712,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       setIsSpeechSilent(true);
       setAudioLevels(DEFAULT_AUDIO_LEVELS);
       recorder.start(250);
-      setOrbPhase('recording');
+      setPhaseSync('recording');
       setRecordSeconds(0);
       startLiveAudioVisualizer(stream);
 
@@ -1586,7 +1729,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       startingRecordingRef.current = false;
       isHoldActiveRef.current = false;
       stopMediaTracks();
-      setOrbPhase('idle');
+      setPhaseSync('idle');
       showToast({
         id: Date.now(),
         title: 'Need mic permission',
@@ -1602,15 +1745,22 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   };
 
   const handleStopRecordingAndRun = async () => {
+    if (stoppingRecordingRef.current) return;
+    stoppingRecordingRef.current = true;
     const rec = mediaRecorderRef.current;
     if (!rec) {
       stopMediaTracks();
-      setOrbPhase('idle');
+      setPhaseSync('idle');
+      stoppingRecordingRef.current = false;
       return;
     }
 
-    const finalMime = rec.mimeType || 'audio/webm';
-    setOrbPhase('grafting');
+    const finalMime =
+      rec.mimeType ||
+      selectedMimeRef.current ||
+      audioChunksRef.current[0]?.type ||
+      'audio/webm';
+    setPhaseSync('grafting');
     hapticTap(10);
 
     const blob = await new Promise<Blob>((resolve) => {
@@ -1618,22 +1768,29 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         resolve(new Blob(audioChunksRef.current, { type: finalMime }));
         return;
       }
-      rec.onstop = () => {
+      let resolved = false;
+      const finish = () => {
+        if (resolved) return;
+        resolved = true;
+        window.clearTimeout(safetyTimer);
         resolve(new Blob(audioChunksRef.current, { type: finalMime }));
       };
+      const safetyTimer = window.setTimeout(finish, 1500);
+      rec.onstop = finish;
       try {
         rec.stop();
       } catch {
-        resolve(new Blob(audioChunksRef.current, { type: finalMime }));
+        finish();
       }
     });
 
     stopMediaTracks();
     audioChunksRef.current = [];
     setRecordSeconds(0);
+    stoppingRecordingRef.current = false;
 
     if (blob.size < 256) {
-      setOrbPhase('idle');
+      setPhaseSync('idle');
       showToast({
         id: Date.now(),
         title: 'Clip too short',
@@ -1686,6 +1843,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
 
   const handleOrbTap = () => {
     if (orbPhase === 'idle' || orbPhase === 'sorted') {
+      ensureUnlockedAudioContext();
       hapticTap(10);
       void startRecording('handsfree');
       return;
@@ -2133,6 +2291,9 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           if (phaseRef.current === 'recording') {
             dragRef.current = null;
             return;
+          }
+          if (phaseRef.current === 'idle' || phaseRef.current === 'sorted') {
+            ensureUnlockedAudioContext();
           }
           dragRef.current = {
             pointerId: e.pointerId,

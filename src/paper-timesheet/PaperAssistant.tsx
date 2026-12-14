@@ -1143,7 +1143,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         abortReasonRef.current = 'timeout';
         controller.abort();
       }
-    }, 24000);
+    }, 30000);
 
     try {
       const workCategories = loadPaperWorkCategories();
@@ -1422,10 +1422,12 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       }
 
       setPhaseSync('idle');
+      const errMsg = err instanceof Error ? err.message : 'Could not process that voice command.';
+      const isBusy = /busy|flat out|high demand|too many requests|429|503/i.test(errMsg);
       showToast({
         id: Date.now(),
-        title: 'Denzel error',
-        reply: err instanceof Error ? err.message : 'Could not process that voice command.',
+        title: isBusy ? "Denzel's line is busy" : 'Denzel error',
+        reply: errMsg,
         changes: [],
         conflicts: [],
         conflictStatus: 'kept',

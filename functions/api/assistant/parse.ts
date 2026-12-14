@@ -397,6 +397,14 @@ function normalizeHeaderUpdates(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+const ASSISTANT_MODEL_CHAIN: Array<{
+  model: string;
+  thinkingLevel: 'LOW' | 'MINIMAL';
+}> = [
+  { model: 'gemini-4-hydrogen', thinkingLevel: 'LOW' },
+  { model: 'gemini-3.5-flash-lite', thinkingLevel: 'MINIMAL' },
+];
+
 class GeminiHttpError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -405,50 +413,103 @@ class GeminiHttpError extends Error {
   }
 }
 
-async function callGeminiRest(
+function isTransientStatusOrMessage(status: number, message: string): boolean {
+  if (
+    status === 404 ||
+    status === 408 ||
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  ) {
+    return true;
+  }
+  return /high demand|overloaded|unavailable|resource_exhausted|too many requests|try again|rate limit|timeout|timed out|fetch failed|empty model/i.test(
+    message
+  );
+}
+
+function cleanModelJson(raw: string): Record<string, unknown> {
+  const stripped = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (!stripped) {
+    throw new GeminiHttpError(502, 'Empty model response.');
+  }
+  const parsed = JSON.parse(stripped) as unknown;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new GeminiHttpError(502, 'Invalid JSON structure from model.');
+  }
+  return parsed as Record<string, unknown>;
+}
+
+async function callSingleGeminiModel(
   apiKey: string,
   model: string,
-  body: Record<string, unknown>,
-  maxAttempts = 2
-): Promise<string> {
+  body: Record<string, unknown>
+): Promise<Record<string, unknown>> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey,
+    },
+    body: JSON.stringify(body),
+  });
+
+  const data = (await resp.json().catch(() => ({}))) as GeminiGenerateResponse;
+  if (!resp.ok) {
+    const msg = data.error?.message || `Gemini API error (${resp.status})`;
+    throw new GeminiHttpError(resp.status, msg);
+  }
+
+  const parts = data.candidates?.[0]?.content?.parts ?? [];
+  const rawText = parts
+    .filter((p) => !p.thought && typeof p.text === 'string')
+    .map((p) => p.text as string)
+    .join('')
+    .trim();
+
+  return cleanModelJson(rawText);
+}
+
+async function callGeminiWithFallback(
+  apiKey: string,
+  buildBody: (thinkingLevel: 'LOW' | 'MINIMAL') => Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  const startedAt = Date.now();
   let lastError: unknown;
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      const resp = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify(body),
-      });
+  for (let round = 0; round < 2; round++) {
+    if (round > 0) {
+      if (Date.now() - startedAt > 14000) break;
+      const backoffMs = 650 + Math.floor(Math.random() * 250);
+      await new Promise((r) => setTimeout(r, backoffMs));
+    }
 
-      const data = (await resp.json().catch(() => ({}))) as GeminiGenerateResponse;
-      if (!resp.ok) {
-        const msg = data.error?.message || `Gemini API error (${resp.status})`;
-        if (attempt < maxAttempts && (resp.status === 429 || resp.status >= 500)) {
-          await new Promise((r) => setTimeout(r, 300 * attempt));
-          continue;
+    for (let i = 0; i < ASSISTANT_MODEL_CHAIN.length; i++) {
+      if (Date.now() - startedAt > 18000) break;
+      const candidate = ASSISTANT_MODEL_CHAIN[i];
+      try {
+        return await callSingleGeminiModel(apiKey, candidate.model, buildBody(candidate.thinkingLevel));
+      } catch (err) {
+        lastError = err;
+        if (err instanceof GeminiHttpError) {
+          if (err.status === 403 || err.message.includes('API_KEY_INVALID')) {
+            throw err;
+          }
+          if (!isTransientStatusOrMessage(err.status, err.message)) {
+            throw err;
+          }
         }
-        throw new GeminiHttpError(resp.status, msg);
+        if (i < ASSISTANT_MODEL_CHAIN.length - 1) {
+          await new Promise((r) => setTimeout(r, 80));
+        }
       }
-
-      const parts = data.candidates?.[0]?.content?.parts ?? [];
-      return parts
-        .filter((p) => !p.thought && typeof p.text === 'string')
-        .map((p) => p.text as string)
-        .join('')
-        .trim();
-    } catch (err) {
-      lastError = err;
-      if (err instanceof GeminiHttpError) throw err;
-      if (attempt < maxAttempts) {
-        await new Promise((r) => setTimeout(r, 300 * attempt));
-        continue;
-      }
-      throw err;
     }
   }
 
@@ -775,7 +836,7 @@ RULES:
     }
     userParts.push({ text: contextText });
 
-    const rawJson = await callGeminiRest(apiKey, 'gemini-3.5-flash-lite', {
+    const parsed = await callGeminiWithFallback(apiKey, (thinkingLevel) => ({
       systemInstruction: {
         parts: [{ text: systemInstruction }],
       },
@@ -786,13 +847,11 @@ RULES:
         },
       ],
       generationConfig: {
-        thinkingConfig: { thinkingLevel: 'MINIMAL' },
+        thinkingConfig: { thinkingLevel },
         responseMimeType: 'application/json',
         responseSchema: parseSchema,
       },
-    });
-
-    const parsed = JSON.parse(rawJson || '{}') as Record<string, unknown>;
+    }));
     const fixedUpdates = normalizeDayUpdates(
       Array.isArray(parsed.dayUpdates) ? parsed.dayUpdates : [],
       body.sheet,
@@ -873,8 +932,14 @@ RULES:
       }
       if (err.status === 429) {
         return jsonResponse(
-          { error: 'Too many requests right now. Please wait a moment and try again.' },
+          { error: 'Denzel’s line is flat out right now. Wait a couple seconds and tap Retry.' },
           429
+        );
+      }
+      if (err.status === 503 || /high demand|overloaded|unavailable/i.test(err.message)) {
+        return jsonResponse(
+          { error: 'Google AI models are busy right now. Wait a couple seconds and tap Retry.' },
+          503
         );
       }
       const safeStatus = err.status >= 400 && err.status < 500 && err.status !== 403 ? err.status : 500;

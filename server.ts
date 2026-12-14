@@ -391,56 +391,180 @@ function normalizeHeaderUpdates(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-function extractErrorDetails(err: unknown): { status: number; message: string } {
+const ASSISTANT_MODEL_CHAIN: Array<{
+  model: string;
+  thinkingLevel: ThinkingLevel;
+}> = [
+  { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+  { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
+];
+
+function unwrapErrorPayload(raw: string): { status?: number; message: string } {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{')) {
+    return { message: trimmed };
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      error?: { code?: unknown; status?: unknown; message?: unknown };
+      message?: unknown;
+    };
+    const inner = parsed?.error ?? parsed;
+    const msg =
+      typeof inner?.message === 'string' && inner.message.trim()
+        ? inner.message.trim()
+        : trimmed;
+    const code = typeof parsed?.error?.code === 'number' ? parsed.error.code : undefined;
+    return { status: code, message: msg };
+  } catch {
+    return { message: trimmed };
+  }
+}
+
+function isTransientOrModelError(status: number, message: string): boolean {
+  if (
+    status === 404 ||
+    status === 408 ||
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  ) {
+    return true;
+  }
+  return /high demand|overloaded|unavailable|resource_exhausted|too many requests|try again|rate limit|timeout|timed out|fetch failed|econnreset|socket|empty model/i.test(
+    message
+  );
+}
+
+function extractErrorDetails(err: unknown): {
+  status: number;
+  message: string;
+  transient: boolean;
+} {
   const errObj = err && typeof err === 'object' ? (err as Record<string, unknown>) : {};
-  const rawMessage =
+  const rawString =
     typeof errObj.message === 'string'
       ? errObj.message
       : 'Assistant request failed. Please try again.';
-  const statusCode =
+  const unwrapped = unwrapErrorPayload(rawString);
+  const msgLower = unwrapped.message.toLowerCase();
+
+  let statusCode =
     typeof errObj.status === 'number'
       ? errObj.status
-      : rawMessage.includes('429') || rawMessage.includes('RESOURCE_EXHAUSTED')
-        ? 429
-        : rawMessage.includes('403') || rawMessage.includes('PERMISSION_DENIED')
-          ? 403
-          : 500;
+      : typeof unwrapped.status === 'number'
+        ? unwrapped.status
+        : 500;
 
-  if (statusCode === 403 || rawMessage.includes('API_KEY_INVALID')) {
+  if (
+    statusCode === 500 &&
+    (msgLower.includes('429') ||
+      msgLower.includes('resource_exhausted') ||
+      msgLower.includes('rate limit'))
+  ) {
+    statusCode = 429;
+  } else if (
+    statusCode === 500 &&
+    (msgLower.includes('503') ||
+      msgLower.includes('high demand') ||
+      msgLower.includes('unavailable') ||
+      msgLower.includes('overloaded'))
+  ) {
+    statusCode = 503;
+  } else if (
+    statusCode === 500 &&
+    (msgLower.includes('403') || msgLower.includes('permission_denied'))
+  ) {
+    statusCode = 403;
+  } else if (msgLower.includes('api_key_invalid')) {
+    statusCode = 400;
+  }
+
+  if (statusCode === 403 || msgLower.includes('api_key_invalid')) {
     return {
       status: 400,
       message: 'Gemini API key error. Please check your Gemini API key in Settings > Secrets.',
+      transient: false,
     };
   }
+
+  const transient = isTransientOrModelError(statusCode, unwrapped.message);
+
   if (statusCode === 429) {
     return {
       status: 429,
-      message: 'Too many requests right now. Please wait a moment and try again.',
+      message: 'Denzel’s line is flat out right now. Wait a couple seconds and tap Retry.',
+      transient: true,
     };
   }
+  if (statusCode === 503 || /high demand|overloaded|unavailable/i.test(unwrapped.message)) {
+    return {
+      status: 503,
+      message: 'Google AI models are busy right now. Wait a couple seconds and tap Retry.',
+      transient: true,
+    };
+  }
+
   const safeStatus =
     statusCode >= 400 && statusCode < 500 && statusCode !== 403 ? statusCode : 500;
   return {
     status: safeStatus,
-    message: rawMessage,
+    message: unwrapped.message,
+    transient,
   };
 }
 
-async function withRetry<T>(fn: () => Promise<T>, maxAttempts = 2): Promise<T> {
+function cleanModelJson(raw: string | undefined): Record<string, unknown> {
+  const stripped = (raw ?? '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (!stripped) {
+    throw new Error('Empty model response.');
+  }
+  const parsed = JSON.parse(stripped) as unknown;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Invalid JSON structure from model.');
+  }
+  return parsed as Record<string, unknown>;
+}
+
+async function generateWithModelFallback(
+  runCandidate: (candidate: { model: string; thinkingLevel: ThinkingLevel }) => Promise<string | undefined>
+): Promise<Record<string, unknown>> {
+  const startedAt = Date.now();
   let lastError: unknown;
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      return await fn();
-    } catch (err) {
-      lastError = err;
-      const details = extractErrorDetails(err);
-      if (attempt < maxAttempts && (details.status === 429 || details.status >= 500)) {
-        await new Promise((r) => setTimeout(r, 300 * attempt));
-        continue;
+
+  for (let round = 0; round < 2; round++) {
+    if (round > 0) {
+      if (Date.now() - startedAt > 14000) break;
+      const backoffMs = 650 + Math.floor(Math.random() * 250);
+      await new Promise((r) => setTimeout(r, backoffMs));
+    }
+
+    for (let i = 0; i < ASSISTANT_MODEL_CHAIN.length; i++) {
+      if (Date.now() - startedAt > 18000) break;
+      const candidate = ASSISTANT_MODEL_CHAIN[i];
+      try {
+        const text = await runCandidate(candidate);
+        return cleanModelJson(text);
+      } catch (err) {
+        lastError = err;
+        const details = extractErrorDetails(err);
+        const isJsonIssue = err instanceof SyntaxError || /empty model response|invalid json/i.test(details.message);
+        if (!details.transient && !isJsonIssue) {
+          throw err;
+        }
+        if (i < ASSISTANT_MODEL_CHAIN.length - 1) {
+          await new Promise((r) => setTimeout(r, 80));
+        }
       }
-      throw err;
     }
   }
+
   throw lastError;
 }
 
@@ -764,21 +888,19 @@ RULES:
       }
       parts.push({ text: contextText });
 
-      const parseResponse = await withRetry(() =>
-        ai.models.generateContent({
-          model: 'gemini-3.5-flash-lite',
+      const parsed = await generateWithModelFallback(async ({ model, thinkingLevel }) => {
+        const parseResponse = await ai.models.generateContent({
+          model,
           contents: { parts },
           config: {
             systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+            thinkingConfig: { thinkingLevel },
             responseMimeType: 'application/json',
             responseSchema: parseSchema,
           },
-        })
-      );
-
-      const rawJson = (parseResponse.text ?? '{}').trim();
-      const parsed = JSON.parse(rawJson || '{}') as Record<string, unknown>;
+        });
+        return parseResponse.text;
+      });
       const fixedUpdates = normalizeDayUpdates(
         Array.isArray(parsed.dayUpdates) ? parsed.dayUpdates : [],
         body.sheet,

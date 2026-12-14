@@ -1530,8 +1530,6 @@ export function buildLearnedPatternsFromHistory(
   history: PaperSavedWeek[],
   currentSheet: PaperSheetData
 ): {
-  siteJobs: string[];
-  typicalShift: string;
   knownForemen: string[];
   knownEmployee: string;
 } {
@@ -1549,8 +1547,6 @@ export function buildLearnedPatternsFromHistory(
   }
 
   return {
-    siteJobs: [],
-    typicalShift: '',
     knownForemen: Array.from(foremenSet).slice(0, 6),
     knownEmployee,
   };

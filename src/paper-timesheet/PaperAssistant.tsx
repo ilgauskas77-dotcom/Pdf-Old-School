@@ -751,7 +751,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<number | null>(null);
-  const sortedResetTimerRef = useRef<number | null>(null);
   const toastDismissTimerRef = useRef<number | null>(null);
   const cooldownTimerRef = useRef<number | null>(null);
   const voiceHoldTimerRef = useRef<number | null>(null);
@@ -900,10 +899,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   };
 
   const clearTimers = () => {
-    if (sortedResetTimerRef.current !== null) {
-      window.clearTimeout(sortedResetTimerRef.current);
-      sortedResetTimerRef.current = null;
-    }
     if (toastDismissTimerRef.current !== null) {
       window.clearTimeout(toastDismissTimerRef.current);
       toastDismissTimerRef.current = null;
@@ -1119,7 +1114,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     pendingRetryPayloadRef.current = payload;
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      setOrbPhase('idle');
+      setPhaseSync('idle');
       showToast({
         id: Date.now(),
         title: 'No signal, bab',
@@ -1135,7 +1130,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       return;
     }
 
-    setOrbPhase('grafting');
+    setPhaseSync('grafting');
     clearTimers();
     setResultToast(null);
     setTypePromptOpen(false);
@@ -1291,7 +1286,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
 
       if (conflicts.length > 0) {
         consecutiveFailCountRef.current = 0;
-        setOrbPhase('idle');
+        setPhaseSync('idle');
         showToast({
           id: Date.now(),
           title: 'Denzel asks',
@@ -1308,7 +1303,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         });
       } else if (!wasUnderstood) {
         consecutiveFailCountRef.current += 1;
-        setOrbPhase('idle');
+        setPhaseSync('idle');
         if (consecutiveFailCountRef.current >= 3) {
           const angryLine = pickVariedLine(LOCKOUT_BANTER_POOL, lastLockoutBanterIdxRef);
           lastLockoutMessageRef.current = angryLine;
@@ -1351,7 +1346,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         }
       } else if (isPureChat) {
         consecutiveFailCountRef.current = 0;
-        setOrbPhase('idle');
+        setPhaseSync('idle');
         showToast({
           id: Date.now(),
           title: 'Denzel',
@@ -1370,7 +1365,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         });
       } else {
         consecutiveFailCountRef.current = 0;
-        setOrbPhase('sorted');
+        setPhaseSync('sorted');
 
         if (action === 'signature') {
           setResultToast(null);
@@ -1407,10 +1402,10 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     } catch (err) {
       if (controller.signal.aborted) {
         if (abortReasonRef.current === 'user') {
-          setOrbPhase('idle');
+          setPhaseSync('idle');
           return;
         }
-        setOrbPhase('idle');
+        setPhaseSync('idle');
         showToast({
           id: Date.now(),
           title: 'Took too long, bab',
@@ -1426,7 +1421,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         return;
       }
 
-      setOrbPhase('idle');
+      setPhaseSync('idle');
       showToast({
         id: Date.now(),
         title: 'Denzel error',
@@ -1855,7 +1850,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       const base64 = await blobToBase64(blob);
       await sendToDenzel({ audioBase64: base64, audioMimeType: finalMime });
     } catch (err) {
-      setOrbPhase('idle');
+      setPhaseSync('idle');
       showToast({
         id: Date.now(),
         title: 'Denzel error',
@@ -1925,7 +1920,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     }
     clearTimers();
     setResultToast(null);
-    setOrbPhase('sorted');
+    setPhaseSync('sorted');
     hapticTap(14);
   };
 

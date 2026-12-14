@@ -1,5 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { BookOpen, Download, Smartphone, Wrench, X } from 'lucide-react';
+import {
+  BookOpen,
+  Download,
+  Mic,
+  Smartphone,
+  Sparkles,
+  Wrench,
+  X,
+} from 'lucide-react';
 import { usePWAInstall } from './usePWAInstall';
 
 interface PaperAboutModalProps {
@@ -39,7 +47,7 @@ export const PaperAboutModal: React.FC<PaperAboutModalProps> = ({ open, onClose 
               How to use · GranSheet
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-              Offline-ready app, voice assistant & past-week archive
+              One-handed A4 timesheets, Denzel AI &amp; offline PDFs
             </p>
           </div>
           <button
@@ -53,72 +61,116 @@ export const PaperAboutModal: React.FC<PaperAboutModalProps> = ({ open, onClose 
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs leading-relaxed text-slate-700 dark:text-slate-200">
-          {/* How to use */}
+          {/* Top Bar & Views */}
           <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-1.5">
             <h3 className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
-              <BookOpen className="w-3.5 h-3.5 text-[#162d4b] dark:text-amber-400 shrink-0" />
-              <span>How to use</span>
+              <Sparkles className="w-3.5 h-3.5 text-[#162d4b] dark:text-amber-400 shrink-0" />
+              <span>Top Bar &amp; Views</span>
             </h3>
             <ul className="space-y-1 list-disc pl-4">
               <li>
-                <strong>Fill boxes:</strong> Tap any box to type times, site or work (e.g.{' '}
-                <span className="font-semibold">730</span> becomes{' '}
-                <span className="font-semibold">07:30</span>; hours auto-calculate after 1h break as{' '}
-                <span className="font-semibold">8.5h</span>,{' '}
-                <span className="font-semibold">8h</span> or{' '}
-                <span className="font-semibold">8h 45m</span>), or insert tasks and sites directly
-                from your saved lists.
+                <strong>in progress / SORTED:</strong> Live progress meter. Tap anytime to check
+                hours &amp; lodge totals or jump straight to any missing box.
               </li>
               <li>
-                <strong>Sheet &amp; Cards view:</strong> Switch between the full{' '}
-                <strong>Sheet</strong> and thumb-friendly <strong>Cards</strong> view anytime at the
-                top. Tapping any start/finish time opens a quick time bar above your keyboard.
+                <strong>Sheet &amp; Cards view:</strong> Switch between the full A4{' '}
+                <strong>Sheet</strong> and thumb-friendly <strong>Cards</strong> view (with day
+                tabs, quick time &amp; <strong>£50</strong> lodge chips, <strong>→ Next day</strong>
+                , <strong>Copy to...</strong>, <strong>Same as AM</strong>, and 1-tap{' '}
+                <strong>Pick Site</strong> / <strong>Pick Work</strong>).
               </li>
               <li>
-                <strong>Copy across days:</strong> Hold a filled box briefly and slide over other days
-                to copy (or use 1-tap copy inside Cards view).
-              </li>
-              <li>
-                <strong>Clear a box:</strong> Hold a filled site, morning or afternoon work box
-                steady (~1.1s) and confirm <strong>Yes</strong> to clear. Tapping time or lodge
-                boxes places the cursor at the end for quick Backspace clearing.
-              </li>
-              <li>
-                <strong>Date & signature:</strong> Tap <strong>Week commencing</strong> to pick any
-                Monday (up to 3 weeks back), and tap the signature box for the{' '}
-                <strong>Foreman signature</strong>.
-              </li>
-              <li>
-                <strong>Denzel (AI Voice):</strong> Drag the floating{' '}
-                <strong>Denzel</strong> button anywhere on screen.{' '}
-                <strong>Tap</strong> once for hands-free (auto-sends after silence, or tap again to
-                send), or <strong>hold</strong> while speaking and <strong>release</strong> to send
-                immediately.
+                <strong>Light / Dark &amp; Offline:</strong> Toggle Light/Dark mode top-right.
+                Editing, saved templates, and A4 PDF export keep working even with{' '}
+                <strong>Offline</strong> signal.
               </li>
             </ul>
           </section>
 
-          {/* Buttons (Tap & Hold) */}
+          {/* Denzel AI Assistant */}
+          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-1.5">
+            <h3 className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <Mic className="w-3.5 h-3.5 text-[#162d4b] dark:text-amber-400 shrink-0" />
+              <span>Denzel AI (Voice &amp; Type)</span>
+            </h3>
+            <ul className="space-y-1 list-disc pl-4">
+              <li>
+                <strong>Tap, Hold, or Drag:</strong> <strong>Tap</strong> the floating{' '}
+                <strong>Denzel</strong> button for hands-free (auto-sends on silence, or tap the
+                dark capsule to send now), <strong>Hold</strong> while speaking and release to
+                send, or <strong>Drag</strong> it anywhere on screen.
+              </li>
+              <li>
+                <strong>Speak naturally:</strong> Tell Denzel your name, foreman/boss,{' '}
+                <em>&ldquo;last week / last Monday&rdquo;</em>, sites, jobs, or{' '}
+                <em>&ldquo;standard week&rdquo;</em> (Mon–Thu 07:00–19:00 + £50 lodge, Fri
+                07:00–16:30) and <em>&ldquo;long week&rdquo;</em> (7 days × 11h + £50 lodge).
+              </li>
+              <li>
+                <strong>Voice shortcuts:</strong> Say <em>&ldquo;signature please&rdquo;</em>,{' '}
+                <em>&ldquo;check&rdquo;</em>, <em>&ldquo;preview&rdquo;</em>, or{' '}
+                <em>&ldquo;share&rdquo;</em> to open those screens straight away.
+              </li>
+              <li>
+                <strong>Reply, Fix &amp; Brain:</strong> Tap <strong>Reply</strong> on a Denzel card
+                to type quietly, or <strong>Fix &amp; Learn</strong> to correct spellings/names.
+                Manual edits to what Denzel just wrote also teach him automatically. Every PDF you
+                share saves a reusable <strong>Weekly Work Template</strong> in{' '}
+                <strong>Brain</strong>.
+              </li>
+              <li>
+                <strong>Tea-break guard:</strong> Three unclear commands in a row give Denzel a short
+                10-second brew break before you try again.
+              </li>
+            </ul>
+          </section>
+
+          {/* Sheet Gestures & Editing */}
+          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-1.5">
+            <h3 className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <BookOpen className="w-3.5 h-3.5 text-[#162d4b] dark:text-amber-400 shrink-0" />
+              <span>Quick Sheet Editing</span>
+            </h3>
+            <ul className="space-y-1 list-disc pl-4">
+              <li>
+                <strong>Smart times &amp; hours:</strong> Tap any Start/Finish box for the quick
+                time bar above your keyboard. Typing <strong>730</strong> turns into{' '}
+                <strong>07:30</strong>, and hours auto-calculate (minus 1h break).
+              </li>
+              <li>
+                <strong>Drag to copy / Hold to clear:</strong> On the A4 sheet, hold a filled box
+                briefly and slide over other days to copy, or hold steady (~1.1s) to clear a site
+                or work cell.
+              </li>
+              <li>
+                <strong>Week &amp; Signature:</strong> Tap <strong>W/c</strong> to pick any Monday
+                (up to 3 weeks back), and tap <strong>Signature</strong> for the Foreman finger
+                sign-off.
+              </li>
+            </ul>
+          </section>
+
+          {/* Bottom Bar (Tap & Hold) */}
           <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-1.5">
             <h3 className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
               <Wrench className="w-3.5 h-3.5 text-[#162d4b] dark:text-amber-400 shrink-0" />
-              <span>Bottom Bar (Tap & Hold)</span>
+              <span>Bottom Bar (Tap &amp; Hold)</span>
             </h3>
             <ul className="space-y-1.5">
               <li>
-                <strong>Week:</strong> Tap for Monday presets, names, <strong>Past weeks</strong>{' '}
-                archive, <strong>Standard week Mon–Fri</strong> or{' '}
-                <strong>Long week Mon–Sun</strong>; <strong>hold</strong> to open saved{' '}
-                <strong>Sites</strong>.
+                <strong>Week:</strong> Tap for Monday presets, names,{' '}
+                <strong>History</strong> (last 24 saved weeks),{' '}
+                <strong>Standard week Mon–Fri</strong> or <strong>Long week Mon–Sun</strong>;{' '}
+                <strong>hold</strong> to open saved <strong>Sites</strong>.
               </li>
               <li>
                 <strong>Undo / Clear:</strong> Tap to undo the last change; <strong>hold</strong> to
-                redo or clear days, signature, or the entire sheet.
+                redo or clear days, jobs only, signature, or the entire sheet.
               </li>
               <li>
-                <strong>Check / Share:</strong> Tap <strong>Check</strong> (yellow) to view or jump
-                to missing boxes, tap <strong>Share</strong> (green) when complete to send the A4
-                PDF, or <strong>hold</strong> for Check, Share, Save PDF, Print & Preview.
+                <strong>Check / Share:</strong> Tap <strong>Check</strong> (amber) to inspect
+                missing boxes, tap <strong>Share</strong> (green) when complete to send your A4 PDF,
+                or <strong>hold</strong> for Check, Share, Save PDF, Print &amp; Preview.
               </li>
               <li>
                 <strong>Zoom:</strong> Pinch with two fingers, double-tap the sheet, tap{' '}
@@ -126,10 +178,10 @@ export const PaperAboutModal: React.FC<PaperAboutModalProps> = ({ open, onClose 
                 view.
               </li>
               <li>
-                <strong>Tools:</strong> Tap for <strong>Pay</strong> (hours, lodge, 20% CIS net
-                estimate &amp; Blue / Black pen ink), <strong>Works</strong> (9 collapsed
-                shopfitting categories + custom saved tasks), <strong>Sites</strong> &amp;{' '}
-                <strong>Brain</strong> (manage Denzel&apos;s saved rules and learned fixes);{' '}
+                <strong>Tools:</strong> Tap for <strong>Pay</strong> (hourly rate, 20% CIS net
+                estimate, <strong>Monthly Summary</strong> &amp; Blue/Black ink),{' '}
+                <strong>Works</strong> (9 trade categories + custom tasks), <strong>Sites</strong>{' '}
+                (with UK cities &amp; Job No builder) &amp; <strong>Brain</strong>;{' '}
                 <strong>hold</strong> to open <strong>Works</strong> directly.
               </li>
             </ul>

@@ -1,6 +1,6 @@
-# SPV Paper Timesheet
+# GranSheet
 
-Standalone SPV Paper Timesheet web app ready for **GitHub**, **Cloudflare Pages**, and **GitHub Pages**.
+Standalone GranSheet (SPV Paper Timesheet) web app ready for **GitHub**, **Cloudflare Pages**, and static hosting.
 
 ## Deploy to Cloudflare Pages (via GitHub)
 1. Upload/push all files from this folder to a new GitHub repository.
@@ -10,9 +10,9 @@ Standalone SPV Paper Timesheet web app ready for **GitHub**, **Cloudflare Pages*
    - **Build command:** `npm run build`
    - **Build output directory:** `dist`
 4. Deploy — `public/_redirects` and `functions/api/assistant/parse.ts` are already configured.
-5. For the AI Voice & Text Assistant: in Cloudflare Dashboard -> **Workers & Pages** -> your project -> **Settings** -> **Variables and Secrets**, add **`GEMINI_API_KEY`** (Secret), then redeploy.
+5. For **Denzel AI** (voice & text assistant): in Cloudflare Dashboard -> **Workers & Pages** -> your project -> **Settings** -> **Variables and Secrets**, add **`GEMINI_API_KEY`** (Secret), then redeploy.
 
-## Deploy to GitHub Pages
+## Local / Static Build
 1. Run `npm install` and `npm run build`.
-2. Deploy the generated `dist/` folder (relative paths `base: './'` are already enabled in `vite.config.ts`). Note: static GitHub Pages does not run `/functions` server routes for the AI Assistant.
+2. Deploy the generated `dist/` folder (`base: '/'` is configured in `vite.config.ts`). Note: static hosting without Functions/Express does not run `/api/assistant/parse` for Denzel AI.
 

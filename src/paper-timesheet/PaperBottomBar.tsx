@@ -238,6 +238,7 @@ export const PaperBottomBar: React.FC<PaperBottomBarProps> = ({
           onClick={() => {
             setConfirmClearAll(false);
             setPickMondayOpen(false);
+            setHistoryOpen(false);
             onSetActiveMenu(null);
           }}
           className="fixed inset-0 z-40 bg-slate-950/35 backdrop-blur-[1px]"
@@ -706,6 +707,7 @@ export const PaperBottomBar: React.FC<PaperBottomBarProps> = ({
                 if (activeMenu === 'week') {
                   setConfirmClearAll(false);
                   setPickMondayOpen(false);
+                  setHistoryOpen(false);
                   onSetActiveMenu(null);
                   return;
                 }
@@ -714,6 +716,7 @@ export const PaperBottomBar: React.FC<PaperBottomBarProps> = ({
               () => {
                 setConfirmClearAll(false);
                 setPickMondayOpen(false);
+                setHistoryOpen(false);
                 onSetActiveMenu(null);
                 onOpenSites?.();
               }

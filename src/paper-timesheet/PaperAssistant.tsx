@@ -1451,12 +1451,12 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     if (recordingModeRef.current !== 'handsfree' || autoStopTriggeredRef.current) {
       return false;
     }
-    if (hasSpokenRef.current && now - lastSpeechAtRef.current >= 1550) {
+    if (hasSpokenRef.current && now - lastSpeechAtRef.current >= 1500) {
       autoStopTriggeredRef.current = true;
       void handleStopRecordingAndRun();
       return true;
     }
-    if (!hasSpokenRef.current && now - recordingStartedAtRef.current >= 5500) {
+    if (!hasSpokenRef.current && now - recordingStartedAtRef.current >= 3000) {
       autoStopTriggeredRef.current = true;
       void handleStopRecordingAndRun();
       return true;
@@ -1512,8 +1512,22 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       lastVizUiUpdateRef.current = 0;
       lastSilentStateRef.current = true;
 
+      let smoothedRms = 0;
+      let noiseRmsFloor = 0.012;
+      let noiseFreqFloor = 8;
+      let activeFrames = 0;
+      let lastSampleAt = 0;
+
       const sampleAndRender = () => {
         if (!visualizerActiveRef.current || phaseRef.current !== 'recording') return;
+        const now = Date.now();
+        // Avoid double-sampling on the same instant when both rAF and interval fire
+        if (now - lastSampleAt < 20) {
+          checkHandsfreeAutoStop(now);
+          return;
+        }
+        lastSampleAt = now;
+
         if (ctx.state === 'suspended') {
           void ctx.resume().catch(() => {
             // ignore
@@ -1524,28 +1538,59 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         analyser.getByteFrequencyData(freqData);
 
         let sqSum = 0;
-        let timePeak = 0;
         for (let i = 0; i < timeData.length; i++) {
           const dev = Math.abs((timeData[i] ?? 128) - 128) / 128;
           sqSum += dev * dev;
-          if (dev > timePeak) timePeak = dev;
         }
         const rms = timeData.length > 0 ? Math.sqrt(sqSum / timeData.length) : 0;
+        smoothedRms = smoothedRms * 0.5 + rms * 0.5;
 
         let freqSum = 0;
         let freqPeak = 0;
-        const binCount = Math.min(28, freqData.length);
-        for (let i = 1; i < binCount; i++) {
+        const binCount = Math.min(26, freqData.length);
+        for (let i = 2; i < binCount; i++) {
           const val = freqData[i] ?? 0;
           freqSum += val;
           if (val > freqPeak) freqPeak = val;
         }
-        const freqAvg = binCount > 1 ? freqSum / (binCount - 1) : 0;
+        const freqAvg = binCount > 2 ? freqSum / (binCount - 2) : 0;
 
-        const now = Date.now();
         const elapsedMs = now - recordingStartedAtRef.current;
+        const rmsThreshold = Math.max(0.02, noiseRmsFloor * 2.0);
+        const freqAvgThreshold = Math.max(14, noiseFreqFloor * 1.9);
+        const freqPeakThreshold = Math.max(32, noiseFreqFloor * 3.2);
+
+        const rawActive =
+          elapsedMs >= 160 &&
+          (smoothedRms > rmsThreshold ||
+            freqAvg > freqAvgThreshold ||
+            freqPeak > freqPeakThreshold);
+
+        if (rawActive) {
+          activeFrames += 1;
+        } else {
+          activeFrames = 0;
+          if (elapsedMs >= 160) {
+            // Adapt gently to room noise floor while silent so iOS AGC hiss doesn't block auto-stop
+            if (rms < noiseRmsFloor) {
+              noiseRmsFloor = Math.max(0.008, noiseRmsFloor * 0.85 + rms * 0.15);
+            } else if (rms < noiseRmsFloor * 1.7) {
+              noiseRmsFloor = Math.min(0.04, noiseRmsFloor * 0.97 + rms * 0.03);
+            }
+            if (freqAvg < noiseFreqFloor) {
+              noiseFreqFloor = Math.max(5, noiseFreqFloor * 0.85 + freqAvg * 0.15);
+            } else if (freqAvg < noiseFreqFloor * 1.7) {
+              noiseFreqFloor = Math.min(20, noiseFreqFloor * 0.97 + freqAvg * 0.03);
+            }
+          }
+        }
+
+        const wasRecentlySpeaking = hasSpokenRef.current && now - lastSpeechAtRef.current < 280;
+        const strongOnset =
+          elapsedMs >= 160 &&
+          (smoothedRms > rmsThreshold * 1.45 || freqPeak > freqPeakThreshold * 1.35);
         const isSpeakingNow =
-          elapsedMs >= 160 && (rms > 0.016 || timePeak > 0.055 || freqPeak > 28 || freqAvg > 12);
+          rawActive && (wasRecentlySpeaking || activeFrames >= 2 || strongOnset);
 
         if (isSpeakingNow) {
           hasSpokenRef.current = true;
@@ -1563,7 +1608,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             setAudioLevels(DEFAULT_AUDIO_LEVELS);
           } else {
             setIsSpeechSilent(false);
-            const rmsBoost = Math.min(1, rms * 6.5);
+            const rmsBoost = Math.min(1, smoothedRms * 6.5);
             const weights = [0.78, 0.95, 1.0, 1.0, 0.92, 0.74];
             const bands = [1, 2, 4, 7, 11, 16].map((bin, idx) => {
               const freqVal = (freqData[bin] ?? 0) / 160;
@@ -1589,7 +1634,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       silenceTimerRef.current = window.setInterval(() => {
         if (!visualizerActiveRef.current || phaseRef.current !== 'recording') return;
         sampleAndRender();
-      }, 140);
+      }, 120);
 
       audioRafRef.current = window.requestAnimationFrame(tick);
     } catch {
@@ -1717,6 +1762,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       startLiveAudioVisualizer(stream);
 
       recordTimerRef.current = window.setInterval(() => {
+        checkHandsfreeAutoStop(Date.now());
         setRecordSeconds((s) => {
           if (s >= 59) {
             void handleStopRecordingAndRun();

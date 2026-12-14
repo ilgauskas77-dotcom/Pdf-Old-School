@@ -169,10 +169,44 @@ function isStandardTimeMatch(u: Record<string, unknown>, startTarget: string, fi
   return (s === startTarget && f === finishTarget) || h === hoursTarget;
 }
 
+function detectExplicitSingleWeekday(commandText?: string): number | null {
+  if (!commandText || !commandText.trim()) return null;
+  const cleaned = commandText
+    .replace(/\b(?:week\s+commencing|w\/c)\s+(?:last|next|this|previous)?\s*(?:monday|pirmadien\w*)\b/gi, ' ')
+    .trim();
+  if (!cleaned) return null;
+
+  // Skip pinning if user mentions copy/range/multi-day/correction-between-days phrasing
+  if (
+    /\b(?:copy|kopijuok|same\s+as|tas\s+pats|kaip\s+praeit\w*|from|nuo|until|iki|through|all\s+week|whole\s+week|entire\s+week|every\s+day|vis(?:ą|a|om|os|i)|savait(?:ė|e|ę|es)|week|standard|long|normal|piln\w*|ilg\w*|standart\w*|rest\s+of|another)\b/i.test(
+      cleaned
+    ) ||
+    /(?:\bto\b|[-–])\s*(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|pirmadien\w*|antradien\w*|tre[čc]iadien\w*|ketvirtadien\w*|penktadien\w*|[šs]e[šs]tadien\w*|sekmadien\w*)\b/i.test(
+      cleaned
+    )
+  ) {
+    return null;
+  }
+
+  const weekdayMatchers: Array<{ idx: number; re: RegExp }> = [
+    { idx: 0, re: /\b(?:monday|mon|pirmadien\w*)\b/i },
+    { idx: 1, re: /\b(?:tuesday|tues|tue|antradien\w*)\b/i },
+    { idx: 2, re: /\b(?:wednesday|wed|tre[čc]iadien\w*)\b/i },
+    { idx: 3, re: /\b(?:thursday|thurs|thur|thu|ketvirtadien\w*)\b/i },
+    { idx: 4, re: /\b(?:friday|fri|penktadien\w*)\b/i },
+    { idx: 5, re: /\b(?:saturday|sat|[šs]e[šs]tadien\w*)\b/i },
+    { idx: 6, re: /\b(?:sunday|sekmadien\w*)\b/i },
+  ];
+
+  const matched = weekdayMatchers.filter((m) => m.re.test(cleaned));
+  return matched.length === 1 ? matched[0].idx : null;
+}
+
 function normalizeDayUpdates(
   dayUpdates: unknown[],
   sheetRaw: unknown,
-  rawWeekTemplate?: unknown
+  rawWeekTemplate?: unknown,
+  commandText?: string
 ): Record<string, unknown>[] {
   const sheetObj =
     sheetRaw && typeof sheetRaw === 'object' ? (sheetRaw as Record<string, unknown>) : {};
@@ -187,11 +221,21 @@ function normalizeDayUpdates(
           nextItem[k] = v;
         }
       }
+      const parsedIdx = Number(nextItem.dayIndex);
+      if (!Number.isFinite(parsedIdx)) {
+        return null;
+      }
+      const intIdx = Math.trunc(parsedIdx);
+      if (intIdx < 0 || intIdx > 6) {
+        return null;
+      }
+      nextItem.dayIndex = intIdx;
       if (typeof nextItem.location === 'string' && nextItem.location.trim()) {
         nextItem.location = normalizeSiteLocation(nextItem.location);
       }
       return nextItem;
-    });
+    })
+    .filter((u): u is Record<string, unknown> => u !== null);
 
   const tpl =
     typeof rawWeekTemplate === 'string' ? rawWeekTemplate.trim().toLowerCase() : 'none';
@@ -309,6 +353,16 @@ function normalizeDayUpdates(
       }
       return false;
     });
+  }
+
+  // Deterministic single-weekday guard: if the user explicitly named one weekday (e.g. Wednesday)
+  // and the model emitted a single day update on the wrong day (e.g. empty Friday), pin it back.
+  const explicitWeekday = detectExplicitSingleWeekday(commandText);
+  if (explicitWeekday !== null && normalized.length === 1 && normalized[0].dayIndex !== explicitWeekday) {
+    normalized[0] = {
+      ...normalized[0],
+      dayIndex: explicitWeekday,
+    };
   }
 
   return normalized;
@@ -681,7 +735,9 @@ OUTPUT STRICT VALID JSON OBJECT ONLY (no markdown, no explanation) with these ke
 JSON RULES:
 - Always include "understood", "intentType", "transcript", "reply", and "dayUpdates" ([] if none).
 - Omit optional fields instead of emitting null or empty strings.
-- dayIndex MUST be an integer 0..6 (0=Mon..6=Sun).
+- dayIndex MUST be an integer 0..6 (0=Mon, 1=Tue, 2=Wed, 3=Thu, 4=Fri, 5=Sat, 6=Sun).
+- NEVER move a named weekday (e.g. Wednesday -> 2) onto an empty day (e.g. Friday -> 4) just because that named day/cell already has data; ALWAYS use the spoken dayIndex and set "overwriteConfirmed": false so the app shows the Keep/Overwrite prompt.
+- For PM-only commands ("Wednesday afternoon...", "po pietų..."), include ONLY "pmWork" and OMIT "amWork".
 - weekOffset MUST be an integer (-3..1) for relative weeks ("last week" -> -1, "this week" -> 0).`;
 
 async function callGroqChatJson(
@@ -946,7 +1002,9 @@ async function startServer() {
 Listen to the attached voice clip (or text) in Lithuanian, English, or mixed site slang ("Icelande Hule", "Spare Lidse", "Kognitoj Jorke", "job number 5620", "lodge 50", "gafė Tomas", "boss Dave", "my name Lukas", "week commencing last Monday", "last week", "dariau duris", "lubas", "grindis", "nuo 7 iki 19").
 
 RULES:
-1. Weekdays: 0=Mon, 1=Tue, 2=Wed, 3=Thu, 4=Fri, 5=Sat, 6=Sun.
+1. Weekdays (STRICT EXACT MAPPING — NEVER SHIFT TO AN EMPTY DAY!):
+   0=Mon (pirmadienis), 1=Tue (antradienis), 2=Wed (trečiadienis), 3=Thu (ketvirtadienis), 4=Fri (penktadienis), 5=Sat (šeštadienis), 6=Sun (sekmadienis).
+   CRITICAL: If the user names a specific weekday (e.g. "Wednesday afternoon fixing ceiling grid"), you MUST emit that exact day's dayIndex (2 for Wed), EVEN IF "Current sheet" shows that Wednesday or Wednesday PM already has text (like "Continued with the morning’s work.") while Friday is empty! NEVER substitute the nearest blank day — the app pops up a Keep/Overwrite box when overwriteConfirmed=false.
 2. HEADER NAMES & WEEK COMMENCING (headerUpdates):
    - FOREMAN NAME -> headerUpdates.foreman: Recognize ALL variants for the site boss/foreman: "foreman", "foreman name", "forman", "gaffer", "gaffe", "gafė", "gafe", "gaferis", "gafas", "boss", "boss name", "bosas", "boso vardas", "manager", "site manager", "menedžeris", "supervisor", "vadovas", "darbų vadovas", "brigadininkas", "masteris". Extract ONLY the person's capitalized name (e.g. "gafė Tomas" / "boss name is Dave" / "manager Mick" / "foreman John" -> headerUpdates.foreman="Tomas" / "Dave" / "Mick" / "John").
    - EMPLOYEE NAME -> headerUpdates.employee: Recognize ALL variants for the worker's own name: "employee", "employee name", "worker name", "my name", "my name is", "I am", "I'm", "mano vardas", "darbininko vardas", "darbuotojo vardas". Extract ONLY the person's capitalized name (e.g. "my name is Lukas" / "employee name Jonas" -> headerUpdates.employee="Lukas" / "Jonas").
@@ -959,11 +1017,11 @@ RULES:
      * Explicit calendar date ("week commencing 30 November", "W/C 7 December", "week commencing 23rd November") -> set headerUpdates.weekCommencing to ISO "YYYY-MM-DD" of that Monday (using the current year from Mondays context if year wasn't spoken).
    - NEVER put person names, role titles ("gafė/boss/foreman/manager/employee"), or "week commencing / last week / last Monday" into site (location) or work boxes!
 3. SITE BOX (location): Main clients are Spar, Iceland, Cognita (or any named site). ALWAYS include the UK/England city/town in standard English spelling on Line 1 (convert Lithuanian endings e.g. Hule->Hull, Lidse->Leeds, Jorke->York, Londone->London, Mančesteryje->Manchester -> "Iceland Hull", "Spar Leeds", "Cognita York"). If a job number (typically 4 digits e.g. 5620, 2056) is spoken, put it on Line 2 (\\n) as "Job No: 5620" (e.g. "Iceland Hull\\nJob No: 5620"). No trailing period on location, and never drop spoken city or job number to match a bare preset.
-4. MATCH WORKED DAYS: When filling site (location) or work across "the week / all days / visom dienom", inspect "Current sheet"! Fill ONLY the days that already have times/hours filled (e.g. if 5 days Mon-Fri 0..4 have times and Sat-Sun 5..6 are blank, fill ONLY 0..4; if 3 days have times, fill those 3 days; if 7 days have times, fill all 7; if 0 days have times yet, default week-wide site to Mon-Fri 0..4). NEVER add site onto blank Sat (5) or Sun (6) unless Sat/Sun have times on the sheet or the user explicitly asks for Sat/Sun/"7 days"/"long week".
+4. MATCH WORKED DAYS (week-wide commands ONLY): Only when filling site (location) or work across "the week / all days / visom dienom", inspect "Current sheet"! Fill ONLY the days that already have times/hours filled (e.g. if 5 days Mon-Fri 0..4 have times and Sat-Sun 5..6 are blank, fill ONLY 0..4; if 3 days have times, fill those 3 days; if 7 days have times, fill all 7; if 0 days have times yet, default week-wide site to Mon-Fri 0..4). NEVER add site onto blank Sat (5) or Sun (6) unless Sat/Sun have times on the sheet or the user explicitly asks for Sat/Sun/"7 days"/"long week". Never let this rule override a command that explicitly names a specific day like Monday or Wednesday.
 5. WORK BOXES (amWork, pmWork): crisp, clean UK shopfitting English ending with a period (e.g. "Fitted doors and ironmongery."). Match saved task names when fitting. NEVER put slang inside PDF fields.
 6. WORK AM / PM RULES:
    - Whole-day work OR AM-only work ("pirmadienį dariau...", "pirmadienis AM...") when no separate PM task is given: put the English task in "amWork" AND set "pmWork" to "Continued with the morning’s work." (unless two distinct tasks were given for AM and PM).
-   - PM-only work ("pirmadienis PM...", "popiet...", "after break..."): put ONLY "pmWork" and OMIT "amWork" completely — NEVER invent, fill, or alter "amWork" when only PM was mentioned (leave AM blank if blank, or keep existing AM text untouched).
+   - PM-only work ("Wednesday afternoon...", "pirmadienis PM...", "popiet...", "after break..."): put ONLY "pmWork" and OMIT "amWork" completely — NEVER invent, fill, or alter "amWork" when only PM was mentioned (leave AM blank if blank, or keep existing AM text untouched).
 7. WEEK TEMPLATES (ALWAYS FILL HOURS & £50 LODGE TOGETHER! NEVER invent amWork, pmWork, or location unless explicitly spoken!):
    - "standard week" / "five days week" / "five day week" / "5 days week" / "standartinė savaitė" / "5 dienų savaitė" / "normal week":
      Set weekTemplate="standard" AND emit dayIndex 0..4: Mon-Thu (0..3) start="07:00", finish="19:00", hours="11h", lodge="£50" (MANDATORY 4x £50 lodge even if user does not say "lodge"!); Fri (4) start="07:00", finish="16:30", hours="8.5h", lodge="" (no lodge on Friday; Sat-Sun off).
@@ -971,7 +1029,7 @@ RULES:
      Set weekTemplate="long" AND emit dayIndex 0..6: Mon-Sun (0..6) ALL 7 days start="07:00", finish="19:00", hours="11h", lodge="£50" (MANDATORY 7x £50 lodge = £350 & 77h even if user does not say "lodge"!).
    - Otherwise set weekTemplate="none".
 8. COPY / NO GUESSING: For copy/repeat commands ("kopijuok...", "tas pats kaip...", "pildyk kaip praeitą savaitę"), read from "Current sheet" or "Last saved week" and copy those days. Otherwise NEVER invent times, lodge, site, amWork, or pmWork if unmentioned (except weekTemplate="standard"/"long" where BOTH hours and £50 lodge are ALWAYS required together).
-9. OVERWRITE: overwriteConfirmed=true ONLY if explicitly told to change/replace/overwrite (or in a follow-up correction like "actually make it Thursday" / "no, change that to..."); else false.
+9. OVERWRITE PROTECTION: Set overwriteConfirmed=false by default whenever targeting a day/cell (including when Current sheet already has text there, e.g. Wednesday PM already has "Continued with the morning’s work." and the user says "Wednesday afternoon fixing ceiling grid" -> emit dayIndex=2, pmWork="Fixed ceiling grid.", overwriteConfirmed=false so the app prompts the user to confirm Keep old vs Overwrite). Set overwriteConfirmed=true ONLY if explicitly told to change/replace/overwrite/perrašyk/pakeisk, OR in a follow-up correction to the immediately previous turn ("actually make it Thursday" / "no, change that to...").
 10. TIMES/LODGE: 24h HH:MM. Lodge as "£50".
 11. WEEKLY TEMPLATE LEARNING & MEMORY (CRITICAL!):
    - "WeeklyWorkTemplates" holds full-week AM/PM work layouts (Template 001, Template 002, ...) confirmed by the worker only when clicking "Send PDF". Each template stores ONLY work titles/descriptions, AM/PM split, recurring task sequence, and weekly combinations (NEVER working hours, start/finish times, breaks, lodge, sites/links, or PDFs).
@@ -1137,7 +1195,8 @@ RULES:
       const fixedUpdates = normalizeDayUpdates(
         Array.isArray(parsed.dayUpdates) ? parsed.dayUpdates : [],
         body.sheet,
-        parsed.weekTemplate
+        parsed.weekTemplate,
+        spokenTranscript || userText || (typeof parsed.transcript === 'string' ? parsed.transcript : undefined)
       );
 
       const rawAction = typeof parsed.action === 'string' ? parsed.action.trim().toLowerCase() : 'none';

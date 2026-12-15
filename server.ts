@@ -743,7 +743,7 @@ async function transcribeWithGroq(
   form.append('temperature', '0');
   form.append(
     'prompt',
-    'GranSheet timesheet voice command in Lithuanian and English: Spar, Iceland, Cognita, Hull, Leeds, York, Birmingham, Manchester, job number 5620, foreman, gaffer, gafė, boss, employee, week commencing, last week, last Monday, standard week, long week, lodge 50, AM, PM, signature please, check, preview, share.'
+    'GranSheet timesheet voice command in Lithuanian and English: Spar, Iceland, Cognita, Hull, Leeds, York, Birmingham, Manchester, job number 5620, foreman, gaffer, gafė, boss, employee, week commencing, last week, last Monday, standard week, long week, lodge 50, AM, PM, signature please, check, preview, share, važiuoju į darbą, važiavimas į darbą, važiuoju namo, travelling to work, travelling home, travelled between sites, Monday AM, Friday PM.'
   );
 
   const resp = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
@@ -1082,10 +1082,37 @@ async function startServer() {
           }`
         : '';
 
+      const hasWeekendWorked = (sheetRaw: unknown): boolean => {
+        if (!sheetRaw || typeof sheetRaw !== 'object') return false;
+        const days = (sheetRaw as Record<string, unknown>).days;
+        if (!Array.isArray(days)) return false;
+        return [5, 6].some((idx) => {
+          const d = days[idx] as IncomingDayRow | undefined;
+          if (!d || typeof d !== 'object') return false;
+          return Boolean(
+            sanitizeShortString(d.start, 16) ||
+              sanitizeShortString(d.finish, 16) ||
+              sanitizeShortString(d.hours, 16) ||
+              sanitizeShortString(d.amWork, 120) ||
+              sanitizeShortString(d.pmWork, 120)
+          );
+        });
+      };
+
+      const currentWeekendWorked = hasWeekendWorked(body.sheet);
+      const lastWeekWeekendWorked =
+        body.lastSavedWeek && typeof body.lastSavedWeek === 'object'
+          ? hasWeekendWorked(body.lastSavedWeek)
+          : false;
+
       const lastWeekSummary =
         body.lastSavedWeek && typeof body.lastSavedWeek === 'object'
-          ? formatCompactSheetSummary('Last saved week', body.lastSavedWeek)
-          : '';
+          ? `${formatCompactSheetSummary('Last saved week', body.lastSavedWeek)}\nLastWeekWeekendWorked: ${
+              lastWeekWeekendWorked
+                ? 'yes (worked Sat/Sun — 7-day week)'
+                : 'no (Sat/Sun off — worker was home over weekend)'
+            }`
+          : 'LastWeekWeekendWorked: no (no 7-day weekend history — assume Sat/Sun off)';
 
       const mondayDatesObj =
         body.mondayDates && typeof body.mondayDates === 'object'
@@ -1101,6 +1128,9 @@ async function startServer() {
 
       const contextText = [
         formatCompactSheetSummary('Current sheet', body.sheet),
+        `CurrentSheetWeekendWorked: ${
+          currentWeekendWorked ? 'yes (Sat/Sun worked — 7-day week)' : 'no (5-day / weekend off so far)'
+        }`,
         lastWeekSummary,
         statusSummary,
         mondaySummary,
@@ -1136,9 +1166,17 @@ RULES:
    - NEVER put person names, role titles ("gafė/boss/foreman/manager/employee"), or "week commencing / last week / last Monday" into site (location) or work boxes!
 3. SITE BOX (location): Main clients are Spar, Iceland, Cognita (or any named site). ALWAYS include the UK/England city/town in standard English spelling on Line 1 (convert Lithuanian endings e.g. Hule->Hull, Lidse->Leeds, Jorke->York, Londone->London, Mančesteryje->Manchester -> "Iceland Hull", "Spar Leeds", "Cognita York"). If a job number (typically 4 digits e.g. 5620, 2056) is spoken, put it on Line 2 (\\n) as "Job No: 5620" (e.g. "Iceland Hull\\nJob No: 5620"). No trailing period on location, and never drop spoken city or job number to match a bare preset.
 4. MATCH WORKED DAYS (week-wide commands ONLY): Only when filling site (location) or work across "the week / all days / visom dienom", inspect "Current sheet"! Fill ONLY the days that already have times/hours filled (e.g. if 5 days Mon-Fri 0..4 have times and Sat-Sun 5..6 are blank, fill ONLY 0..4; if 3 days have times, fill those 3 days; if 7 days have times, fill all 7; if 0 days have times yet, default week-wide site to Mon-Fri 0..4). NEVER add site onto blank Sat (5) or Sun (6) unless Sat/Sun have times on the sheet or the user explicitly asks for Sat/Sun/"7 days"/"long week". Never let this rule override a command that explicitly names a specific day like Monday or Wednesday.
-5. WORK BOXES (amWork, pmWork): crisp, clean UK shopfitting English ending with a period (e.g. "Fitted doors and ironmongery."). Match saved task names when fitting. NEVER put slang inside PDF fields.
+5. WORK BOXES (amWork, pmWork) & TRAVEL WORK LOGIC (CRITICAL!):
+   - Write crisp, clean UK shopfitting English ending with a period (e.g. "Fitted doors and ironmongery."). Match saved task names when fitting. NEVER put slang inside PDF fields.
+   - Distinguish the 3 travel work descriptions STRICTLY:
+     * "Travelling to work." -> travelling from home to work/site ("važiuoju į darbą", "važiavimas į darbą", "į darbą", "kelionė į darbą", "driving to work", "travelling to work", "travelling to site", "driving to site", or Monday AM travel after a weekend off).
+     * "Travelled between sites." -> ONLY when explicitly moving from one job/site to another ("between sites", "tarp objektų", "iš vieno objekto į kitą") OR when continuing from a 7-day week (LastWeekWeekendWorked=yes). NEVER write "Travelled between sites." for Monday morning travel when LastWeekWeekendWorked=no!
+     * "Travelling home." -> driving home from site ("važiuoju namo", "kelionė namo", "driving home", "travelling home", or Friday PM end-of-week travel when CurrentSheetWeekendWorked=no).
+   - WEEKEND-AWARE MONDAY AM & FRIDAY PM LOGIC (apply whenever travel is mentioned OR when suggesting/filling a full week's work pattern):
+     * MONDAY AM (dayIndex=0, amWork): Most workers (~70%) are off at home on the weekend and travel TO work on Monday morning. If LastWeekWeekendWorked=no, Monday AM travel is ALWAYS "Travelling to work." (NEVER "Travelled between sites."). Only if LastWeekWeekendWorked=yes (worked all 7 days last week) can Monday AM be "Travelled between sites." or straight onto site work.
+     * FRIDAY PM (dayIndex=4, pmWork): On a normal 5-day week (CurrentSheetWeekendWorked=no and not a 7-day long week), Friday afternoon after work is commonly "Travelling home." (unless a specific Friday PM site task was spoken). If CurrentSheetWeekendWorked=yes or weekTemplate="long" (working 7 days), Friday PM stays site work — do NOT set "Travelling home.".
 6. WORK AM / PM RULES:
-   - Whole-day work OR AM-only work ("pirmadienį dariau...", "pirmadienis AM...") when no separate PM task is given: put the English task in "amWork" AND set "pmWork" to "Continued with the morning’s work." (unless two distinct tasks were given for AM and PM).
+   - Whole-day work OR AM-only work ("pirmadienį dariau...", "pirmadienis AM...") when no separate PM task is given: put the English task in "amWork" AND set "pmWork" to "Continued with the morning’s work." (EXCEPT: if AM-only is a morning travel entry like "Travelling to work." / "Travelling to site." / "Travelled between sites." and PM wasn't requested, put ONLY "amWork" and OMIT "pmWork" — nobody drives to work for 12 hours unless they ask for whole-day travel!).
    - PM-only work ("Wednesday afternoon...", "pirmadienis PM...", "popiet...", "after break..."): put ONLY "pmWork" and OMIT "amWork" completely — NEVER invent, fill, or alter "amWork" when only PM was mentioned (leave AM blank if blank, or keep existing AM text untouched).
 7. WEEK TEMPLATES (ALWAYS FILL HOURS & £50 LODGE TOGETHER! NEVER invent amWork, pmWork, or location unless explicitly spoken!):
    - "standard week" / "five days week" / "five day week" / "5 days week" / "standartinė savaitė" / "5 dienų savaitė" / "normal week":
@@ -1167,9 +1205,9 @@ RULES:
      * For aggression/swearing: set isBanter=true! NEVER act offended, NEVER refuse, NEVER lecture them to be polite, and NEVER mark it as "unclear". Give it right back in equal hilarious, cheeky UK Birmingham street-banter style (e.g., teasing their potty mouth being dirtier than a Friday afternoon portaloo, telling Rambo to put the lump hammer down and stick the kettle on before he blows a gasket, firing back cheeky Brum pub/site roasts — sharp, funny, varied every time!).
      * For friendly greetings/chat: set isBanter=false and answer with a fresh, witty 1-2 sentence Birmingham builder joke using Midlands slang (builders' tea, bacon cobs, spirit levels, hi-vis, rainy Brum, M6 traffic, etc. — never repeat the same joke!).
    - intentType="unclear": Speech is random gibberish ("bla bla bla"), background noise, or unrecognized non-command mumbling (NOT clear swearing/insults). Set understood=false, dayUpdates=[], action="none". Reply in English with a short, cheeky, humorous Brummie "Sorry, bab..." line asking them to repeat (e.g. joking about sawdust in your ears, noisy Makita drills, or the gaffer mumbling before his tea).
-15. SITE EXPENSES, TRAVEL, PARKING & MATERIALS (expenseUpdates / clearExpenses):
+15. SITE EXPENSES, TRAVEL HOURS, PARKING & MATERIALS (expenseUpdates / clearExpenses):
    - Keep day row "lodge" STRICTLY for £50 overnight lodge!
-   - When the user mentions extra site expenses or travel hours in English or Lithuanian ("parking 12 pounds", "už parkavimą 15 svarų", "materials 24 pounds screws B&Q", "medžiagos 30 svarų", "fuel 40 pounds", "kuras 40 svarų", "2 hours travel", "kelionė 1.5 valandos", "receipt 18.50"): emit clean entries in expenseUpdates=[{category, dayIndex?, description, amount, hours?}] (category: "parking" | "materials" | "travel" | "other", amount in GBP numbers e.g. 12, hours in numbers e.g. 2).
+   - Do NOT emit expenseUpdates for regular work-box travel descriptions ("Travelling to work.", "Travelling home.", "Travelled between sites."). ONLY emit expenseUpdates when the user explicitly states paid extra travel hours or £ expense amounts ("parking 12 pounds", "už parkavimą 15 svarų", "materials 24 pounds screws B&Q", "medžiagos 30 svarų", "fuel 40 pounds", "kuras 40 svarų", "2 hours travel", "kelionė 1.5 valandos", "receipt 18.50"): emit clean entries in expenseUpdates=[{category, dayIndex?, description, amount, hours?}] (category: "parking" | "materials" | "travel" | "other", amount in GBP numbers e.g. 12, hours in numbers e.g. 2).
    - "Clear expenses" / "išvalyk išlaidas" -> set clearExpenses=true.`;
 
       const parseSchema = {

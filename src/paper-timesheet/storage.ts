@@ -112,6 +112,7 @@ export const DEFAULT_PAPER_WORK_CATEGORIES: PaperWorkCategory[] = [
     items: [
       'Completed snagging and adjustments.',
       'Cleaned and tidied the work area.',
+      'Travelling to work.',
       'Travelled between sites.',
       'Travelling home.',
     ],
@@ -447,7 +448,23 @@ export function loadPaperWorkCategories(): PaperWorkCategory[] {
   try {
     const raw = localStorage.getItem(PAPER_WORK_PRESETS_KEY);
     if (raw) {
-      return normaliseWorkCategories(JSON.parse(raw));
+      const cats = normaliseWorkCategories(JSON.parse(raw));
+      const travelCat = cats.find((c) => c.id === 'snagging-cleaning-travel');
+      if (
+        travelCat &&
+        !travelCat.items.some((item) => /^travell?ing to (?:work|site)\.?$/i.test(item.trim()))
+      ) {
+        const betweenIdx = travelCat.items.findIndex((item) =>
+          /^travell?ed between sites\.?$/i.test(item.trim())
+        );
+        if (betweenIdx >= 0) {
+          travelCat.items.splice(betweenIdx, 0, 'Travelling to work.');
+        } else {
+          travelCat.items.push('Travelling to work.');
+        }
+        localStorage.setItem(PAPER_WORK_PRESETS_KEY, JSON.stringify(cats));
+      }
+      return cats;
     }
     const defaults = cloneDefaultWorkCategories();
     const defaultItemSet = new Set(DEFAULT_PAPER_WORK_PRESETS.map((i) => i.toLowerCase()));

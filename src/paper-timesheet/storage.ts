@@ -607,7 +607,7 @@ function trimStr(value: unknown, max: number): string {
   return typeof value === 'string' ? value.slice(0, max) : '';
 }
 
-export function normalisePaperAppSheet(raw: unknown): PaperSheetData {
+function normalisePaperAppSheet(raw: unknown): PaperSheetData {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const inkColor: PenInkColor = obj.inkColor === 'black' ? 'black' : 'blue';
   const rawDays = Array.isArray(obj.days) ? obj.days : [];
@@ -969,7 +969,7 @@ export function formatTimeOnBlur(raw: string): string {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
 
-export function sanitizeDecimal(raw: string): string {
+function sanitizeDecimal(raw: string): string {
   const normalized = raw.replace(/,/g, '.').replace(/[^0-9.]/g, '');
   const parts = normalized.split('.');
   if (parts.length === 1) return parts[0].slice(0, 5);
@@ -1355,7 +1355,7 @@ export function getPaperCompletionProgress(sheet: PaperSheetData): {
   };
 }
 
-export interface PaperMissingOverlayRect {
+interface PaperMissingOverlayRect {
   key: string;
   label: string;
   left: number;
@@ -1425,12 +1425,12 @@ export function getPaperMissingRegions(
   return rects;
 }
 
-export interface PaperWorkSlotTarget {
+interface PaperWorkSlotTarget {
   dayIndex: number;
   workSlot: 'amWork' | 'pmWork';
 }
 
-export function getPaperRequiredWorkSlots(days: PaperDayRow[]): PaperWorkSlotTarget[] {
+function getPaperRequiredWorkSlots(days: PaperDayRow[]): PaperWorkSlotTarget[] {
   const slots: PaperWorkSlotTarget[] = [];
   days.forEach((row, dayIndex) => {
     const hasAnyCell = Boolean(
@@ -1479,37 +1479,16 @@ export function findNextMissingPaperWorkSlot(
 }
 
 const PAPER_VIEW_MODE_KEY = 'spv-paper-app-view-mode-v1';
-export const DENZEL_MEMORY_STORAGE_KEY = 'spv-paper-app-denzel-memory-v1';
+const DENZEL_MEMORY_STORAGE_KEY = 'spv-paper-app-denzel-memory-v1';
 const DENZEL_CORRECTIONS_STORAGE_KEY = 'spv-paper-app-denzel-corrections-v1';
 const DENZEL_CHAT_STORAGE_KEY = 'spv-paper-app-denzel-chat-v1';
-const DENZEL_VOICE_REPLY_STORAGE_KEY = 'spv-paper-app-denzel-tts-v1';
 const DENZEL_OFFLINE_QUEUE_STORAGE_KEY = 'spv-paper-app-denzel-offline-queue-v1';
 export const DENZEL_BRAIN_UPDATED_EVENT = 'spv-denzel-brain-updated';
 
-export function emitDenzelBrainUpdated(): void {
+function emitDenzelBrainUpdated(): void {
   if (typeof window === 'undefined') return;
   try {
     window.dispatchEvent(new CustomEvent(DENZEL_BRAIN_UPDATED_EVENT));
-  } catch {
-    // ignore
-  }
-}
-
-export function loadDenzelVoiceReplyEnabled(): boolean {
-  if (typeof window === 'undefined') return true;
-  try {
-    const raw = localStorage.getItem(DENZEL_VOICE_REPLY_STORAGE_KEY);
-    return raw !== 'false';
-  } catch {
-    return true;
-  }
-}
-
-export function saveDenzelVoiceReplyEnabled(enabled: boolean): void {
-  if (typeof window === 'undefined') return;
-  try {
-    localStorage.setItem(DENZEL_VOICE_REPLY_STORAGE_KEY, enabled ? 'true' : 'false');
-    emitDenzelBrainUpdated();
   } catch {
     // ignore
   }
@@ -1994,7 +1973,7 @@ export function loadDenzelWeeklyTemplates(): DenzelWeeklyTemplate[] {
   }
 }
 
-export function saveDenzelWeeklyTemplates(items: DenzelWeeklyTemplate[]): void {
+function saveDenzelWeeklyTemplates(items: DenzelWeeklyTemplate[]): void {
   if (typeof window === 'undefined') return;
   try {
     const trimmed = items.slice(0, MAX_WEEKLY_TEMPLATES);

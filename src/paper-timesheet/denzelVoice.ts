@@ -8,13 +8,13 @@ let lockedVoiceURI: string | null = null;
 let voicesWarmedUp = false;
 const failedVoiceURIs = new Set<string>();
 
-export type DenzelTtsFailureReason =
+type DenzelTtsFailureReason =
   | 'unsupported'
   | 'blocked_iframe'
   | 'tts_error'
   | 'aborted';
 
-export interface DenzelSpeechResult {
+interface DenzelSpeechResult {
   ok: boolean;
   reason?: DenzelTtsFailureReason;
 }

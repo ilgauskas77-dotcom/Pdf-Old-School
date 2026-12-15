@@ -28,7 +28,7 @@ import {
 } from './storage';
 import type { PaperSheetData, PaperWorkCategory } from './types';
 
-export type WorkSitesTab = 'work' | 'sites';
+type WorkSitesTab = 'work' | 'sites';
 export type WorkSlot = 'amWork' | 'pmWork';
 
 interface PaperWorkSitesContentProps {

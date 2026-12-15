@@ -1521,13 +1521,6 @@ RULES:
     }
   });
 
-  app.post('/api/assistant/tts', (_req, res) => {
-    res.json({
-      audioBase64: null,
-      reason: 'disabled',
-    });
-  });
-
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API route not found.' });
   });

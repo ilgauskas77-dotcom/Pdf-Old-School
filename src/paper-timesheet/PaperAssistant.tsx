@@ -280,7 +280,7 @@ interface ResultToastState {
   defaultFieldHint?: string;
 }
 
-export interface PaperDenzelAssistantProps {
+interface PaperDenzelAssistantProps {
   visible: boolean;
   sheet: PaperSheetData;
   lastSavedWeek?: PaperSheetData | null;

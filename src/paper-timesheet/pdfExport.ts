@@ -152,7 +152,7 @@ export async function renderBlankPaperTemplateImage(): Promise<string> {
   return blankImagePromise;
 }
 
-export function buildPaperPdfFilename(sheet: PaperSheetData): string {
+function buildPaperPdfFilename(sheet: PaperSheetData): string {
   const employee =
     (sheet.employee || 'Worker')
       .trim()

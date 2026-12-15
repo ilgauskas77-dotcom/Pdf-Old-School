@@ -860,6 +860,7 @@ async function callGroqChatJson(
         body: JSON.stringify({
           model: GROQ_CHAT_MODEL,
           temperature: 0.1,
+          max_tokens: 1400,
           response_format: { type: 'json_object' },
           messages: [
             { role: 'system', content: `${systemInstruction}\n${GROQ_JSON_CONTRACT}` },
@@ -875,7 +876,7 @@ async function callGroqChatJson(
       if (!resp.ok) {
         const msg = data.error?.message || `Groq API error (${resp.status})`;
         if (attempt < 2 && (resp.status === 429 || resp.status >= 500)) {
-          await new Promise((r) => setTimeout(r, 350));
+          await new Promise((r) => setTimeout(r, 200));
           continue;
         }
         throw new GroqHttpError(resp.status, msg);
@@ -889,7 +890,7 @@ async function callGroqChatJson(
         throw err;
       }
       if (attempt < 2) {
-        await new Promise((r) => setTimeout(r, 350));
+        await new Promise((r) => setTimeout(r, 200));
         continue;
       }
       throw err;
@@ -940,7 +941,7 @@ export const onRequestPost = async (context: CfPagesContext): Promise<Response> 
           .filter((x): x is string => typeof x === 'string')
           .map((x) => x.trim().slice(0, 100))
           .filter(Boolean)
-          .slice(0, 35)
+          .slice(0, 25)
       : [];
 
     const workPresets = Array.isArray(body.workPresets)
@@ -948,7 +949,7 @@ export const onRequestPost = async (context: CfPagesContext): Promise<Response> 
           .filter((x): x is string => typeof x === 'string')
           .map((x) => x.trim().slice(0, 140))
           .filter(Boolean)
-          .slice(0, 45)
+          .slice(0, 35)
       : [];
 
     const memoryNotes = Array.isArray(body.memory)
@@ -1025,7 +1026,7 @@ export const onRequestPost = async (context: CfPagesContext): Promise<Response> 
             return `  ${name} [${dayCount || '?'}d${confirmedCount}]${recurring.length ? ` (recurring: ${recurring.join(', ')})` : ''}: ${daysStr}`;
           })
           .filter(Boolean)
-          .slice(0, 25)
+          .slice(0, 6)
       : [];
 
     const learnedObj =
@@ -1301,6 +1302,9 @@ RULES:
           : `HeardVoiceCommand: "${spokenTranscript}"`;
         const groqContextText = [
           formatCompactSheetSummary('Current sheet', body.sheet),
+          `CurrentSheetWeekendWorked: ${
+            currentWeekendWorked ? 'yes (Sat/Sun worked — 7-day week)' : 'no (5-day / weekend off so far)'
+          }`,
           lastWeekSummary,
           statusSummary,
           mondaySummary,

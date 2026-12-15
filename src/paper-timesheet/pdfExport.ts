@@ -1,4 +1,12 @@
-import { PDFDocument, type PDFFont, degrees, rgb } from 'pdf-lib';
+import {
+  PDFDocument,
+  type PDFFont,
+  concatTransformationMatrix,
+  degrees,
+  popGraphicsState,
+  pushGraphicsState,
+  rgb,
+} from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -16,6 +24,14 @@ interface CachedAssets {
 
 let assetsPromise: Promise<CachedAssets> | null = null;
 let blankImagePromise: Promise<string> | null = null;
+let cachedSignatureSrc = '';
+let cachedSignatureCropped = '';
+
+export function warmPaperPdfAssets(): void {
+  void getAssets().catch(() => {
+    // ignore background warm-up failures
+  });
+}
 
 async function getAssets(): Promise<CachedAssets> {
   if (!assetsPromise) {
@@ -58,6 +74,9 @@ function cleanPdfText(text: unknown): string {
 }
 
 async function cropSignatureMargin(signatureDataUrl: string): Promise<string> {
+  if (cachedSignatureSrc === signatureDataUrl && cachedSignatureCropped) {
+    return cachedSignatureCropped;
+  }
   let png = signatureDataUrl;
   try {
     const img = new Image();
@@ -75,12 +94,13 @@ async function cropSignatureMargin(signatureDataUrl: string): Promise<string> {
     let t = scan.height;
     let b = 0;
     for (let y = 0; y < scan.height; y++) {
+      const rowOffset = y * scan.width * 4;
       for (let x = 0; x < scan.width; x++) {
-        if (pixels[(y * scan.width + x) * 4 + 3] > 45) {
-          l = Math.min(l, x);
-          r = Math.max(r, x);
-          t = Math.min(t, y);
-          b = Math.max(b, y);
+        if (pixels[rowOffset + x * 4 + 3] > 45) {
+          if (x < l) l = x;
+          if (x > r) r = x;
+          if (y < t) t = y;
+          if (y > b) b = y;
         }
       }
     }
@@ -99,6 +119,8 @@ async function cropSignatureMargin(signatureDataUrl: string): Promise<string> {
   } catch {
     // Use raw signature data URL if cropping fails
   }
+  cachedSignatureSrc = signatureDataUrl;
+  cachedSignatureCropped = png;
   return png;
 }
 
@@ -215,7 +237,6 @@ export async function createPaperSheetPdf(sheet: PaperSheetData): Promise<{
 
   // Use raw coordinate transform aligned to official PDF layout
   page.drawText('', { x: 0, y: 0, size: 1, font: regular });
-  const { pushGraphicsState, popGraphicsState, concatTransformationMatrix } = await import('pdf-lib');
   page.pushOperators(pushGraphicsState(), concatTransformationMatrix(1, 0, 0, 1, 0, -22));
 
   put(sheet.employee, 124, 795, 194, 14, 10, regular, 'Employee');

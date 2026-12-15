@@ -87,9 +87,9 @@ function getBottomSafeClearance(): number {
   return FALLBACK_BOTTOM_SAFE;
 }
 
-function clampOrbPosition(pos: OrbPosition): OrbPosition {
+function clampOrbPosition(pos: OrbPosition, cachedBottomSafe?: number): OrbPosition {
   if (typeof window === 'undefined') return pos;
-  const bottomSafe = getBottomSafeClearance();
+  const bottomSafe = cachedBottomSafe ?? getBottomSafeClearance();
   const maxX = Math.max(EDGE_MARGIN, window.innerWidth - ORB_SIZE - EDGE_MARGIN);
   const maxY = Math.max(TOP_SAFE, window.innerHeight - bottomSafe - ORB_SIZE);
   return {
@@ -345,7 +345,7 @@ function playCueOnContext(ctx: AudioContext | null): void {
   }
 }
 
-function pickSupportedAudioMimeType(): string {
+function detectSupportedAudioMimeType(): string {
   if (typeof MediaRecorder === 'undefined') return '';
   const candidates = [
     'audio/webm;codecs=opus',
@@ -364,7 +364,28 @@ function pickSupportedAudioMimeType(): string {
   return '';
 }
 
-function blobToBase64(blob: Blob): Promise<string> {
+const CACHED_AUDIO_MIME_TYPE =
+  typeof window !== 'undefined' ? detectSupportedAudioMimeType() : '';
+
+function pickSupportedAudioMimeType(): string {
+  return CACHED_AUDIO_MIME_TYPE;
+}
+
+async function blobToBase64(blob: Blob): Promise<string> {
+  if (typeof blob.arrayBuffer === 'function' && typeof btoa === 'function') {
+    try {
+      const buf = await blob.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      const chunkSize = 0x8000;
+      const parts: string[] = [];
+      for (let i = 0; i < bytes.length; i += chunkSize) {
+        parts.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+      }
+      return btoa(parts.join(''));
+    } catch {
+      // fall through to FileReader
+    }
+  }
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onloadend = () => {
@@ -791,7 +812,7 @@ function applyConflictPatchesToSheet(
   return { nextSheet: next, changes, changed: changes.length > 0, aiPatches };
 }
 
-const DEFAULT_AUDIO_LEVELS = [0, 0, 0, 0, 0, 0];
+const WAVEFORM_BAR_INDICES = [0, 1, 2, 3, 4, 5] as const;
 
 const REPEAT_BANTER_POOL = [
   'Sorry, bab — sounds like a concrete mixer chewing bolts! Say it again?',
@@ -846,7 +867,7 @@ function selectRelevantWeeklyTemplates(
 
   scored.sort((a, b) => b.score - a.score || b.idx - a.idx);
 
-  return scored.slice(0, 25).map(({ tpl }) => ({
+  return scored.slice(0, 6).map(({ tpl }) => ({
     name: tpl.name,
     dayCount: tpl.dayCount,
     confirmedCount: tpl.confirmedCount,
@@ -869,7 +890,7 @@ function pickVariedLine(pool: readonly string[], lastIdxRef: React.MutableRefObj
   return pool[idx];
 }
 
-export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
+const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
   visible,
   sheet,
   lastSavedWeek = null,
@@ -899,8 +920,9 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     typeof navigator === 'undefined' ? true : navigator.onLine
   );
   const [isSyncingQueue, setIsSyncingQueue] = useState(false);
-  const [audioLevels, setAudioLevels] = useState<number[]>(DEFAULT_AUDIO_LEVELS);
   const [isSpeechSilent, setIsSpeechSilent] = useState(true);
+  const isSpeechSilentRef = useRef(true);
+  const waveformBarRefs = useRef<Array<HTMLSpanElement | null>>([null, null, null, null, null, null]);
   const [typePromptOpen, setTypePromptOpen] = useState(false);
   const [typeDraft, setTypeDraft] = useState('');
   const [keyboardOffset, setKeyboardOffset] = useState(0);
@@ -977,6 +999,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     startY: number;
     originX: number;
     originY: number;
+    bottomSafe: number;
     moved: boolean;
     holdRecordingStarted: boolean;
   } | null>(null);
@@ -1065,7 +1088,10 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       vizStreamRef.current = null;
     }
     lastSilentStateRef.current = true;
-    setAudioLevels(DEFAULT_AUDIO_LEVELS);
+    isSpeechSilentRef.current = true;
+    for (const bar of waveformBarRefs.current) {
+      if (bar) bar.style.height = '3px';
+    }
     setIsSpeechSilent(true);
   };
 
@@ -1396,8 +1422,8 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
 
     try {
       const workCategories = loadPaperWorkCategories();
-      const workPresets = workCategories.flatMap((c) => c.items).slice(0, 45);
-      const sitePresets = loadPaperSitePresets().slice(0, 35);
+      const workPresets = workCategories.flatMap((c) => c.items).slice(0, 35);
+      const sitePresets = loadPaperSitePresets().slice(0, 25);
       const corrections = loadDenzelCorrections();
       const weeklyTemplates = selectRelevantWeeklyTemplates(
         loadDenzelWeeklyTemplates(),
@@ -1821,10 +1847,9 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         });
       }
 
-      const vizStream = typeof stream.clone === 'function' ? stream.clone() : stream;
-      vizStreamRef.current = vizStream;
+      vizStreamRef.current = stream;
 
-      const source = ctx.createMediaStreamSource(vizStream);
+      const source = ctx.createMediaStreamSource(stream);
       // Bandpass filter VAD analyser strictly to human vocal frequencies (200Hz–3500Hz)
       // so low rumbles (vans, thuds, footsteps) and high tool screeches (grinders, drills, hiss) are attenuated.
       const highpass = ctx.createBiquadFilter();
@@ -1990,22 +2015,27 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         const withinHangover = hasSpokenRef.current && now - lastSpeechAtRef.current < 260;
         const showDots = !isSpeakingNow && !withinHangover;
 
-        if (now - lastVizUiUpdateRef.current >= 45 || showDots !== lastSilentStateRef.current) {
+        if (now - lastVizUiUpdateRef.current >= 32 || showDots !== lastSilentStateRef.current) {
           lastVizUiUpdateRef.current = now;
           lastSilentStateRef.current = showDots;
+          if (showDots !== isSpeechSilentRef.current) {
+            isSpeechSilentRef.current = showDots;
+            setIsSpeechSilent(showDots);
+          }
           if (showDots) {
-            setIsSpeechSilent(true);
-            setAudioLevels(DEFAULT_AUDIO_LEVELS);
+            for (const bar of waveformBarRefs.current) {
+              if (bar) bar.style.height = '3px';
+            }
           } else {
-            setIsSpeechSilent(false);
             const rmsBoost = Math.min(1, smoothedRms * 6.5);
             const weights = [0.78, 0.95, 1.0, 1.0, 0.92, 0.74];
-            const bands = vizBandBins.map((bin, idx) => {
-              const freqVal = (freqData[bin] ?? 0) / 160;
-              const combined = Math.max(freqVal, rmsBoost * (weights[idx] ?? 0.85));
-              return Math.min(1, Math.max(0.18, combined));
-            });
-            setAudioLevels(bands);
+            for (let idx = 0; idx < vizBandBins.length; idx++) {
+              const bar = waveformBarRefs.current[idx];
+              if (!bar) continue;
+              const freqVal = (freqData[vizBandBins[idx]] ?? 0) / 160;
+              const combined = Math.min(1, Math.max(0.18, Math.max(freqVal, rmsBoost * (weights[idx] ?? 0.85))));
+              bar.style.height = `${Math.round(6 + combined * 16)}px`;
+            }
           }
         }
 
@@ -2111,14 +2141,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       }
 
       playCueOnContext(unlockedCtx ?? ensureUnlockedAudioContext());
-      hapticTap([24, 34, 24]);
-      await new Promise((resolve) => window.setTimeout(resolve, 90));
-
-      if (mode === 'hold' && !isHoldActiveRef.current) {
-        stream.getTracks().forEach((track) => track.stop());
-        setPhaseSync('idle');
-        return;
-      }
+      hapticTap([20, 28, 20]);
 
       const mimeType = pickSupportedAudioMimeType();
       selectedMimeRef.current = mimeType;
@@ -2144,6 +2167,16 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         }
       };
 
+      const now = Date.now();
+      recordingStartedAtRef.current = now;
+      lastSpeechAtRef.current = now;
+      isSpeechSilentRef.current = true;
+      setIsSpeechSilent(true);
+      recorder.start(200);
+      setPhaseSync('recording');
+      setRecordSeconds(0);
+      startLiveAudioVisualizer(stream);
+
       if (navigator.wakeLock?.request) {
         navigator.wakeLock
           .request('screen')
@@ -2154,16 +2187,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             // ignore unsupported wake lock
           });
       }
-
-      const now = Date.now();
-      recordingStartedAtRef.current = now;
-      lastSpeechAtRef.current = now;
-      setIsSpeechSilent(true);
-      setAudioLevels(DEFAULT_AUDIO_LEVELS);
-      recorder.start(250);
-      setPhaseSync('recording');
-      setRecordSeconds(0);
-      startLiveAudioVisualizer(stream);
 
       recordTimerRef.current = window.setInterval(() => {
         checkHandsfreeAutoStop(Date.now());
@@ -2225,7 +2248,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         window.clearTimeout(safetyTimer);
         resolve(new Blob(audioChunksRef.current, { type: finalMime }));
       };
-      const safetyTimer = window.setTimeout(finish, 1500);
+      const safetyTimer = window.setTimeout(finish, 650);
       rec.onstop = finish;
       try {
         rec.stop();
@@ -2831,6 +2854,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             startY: e.clientY,
             originX: posRef.current.x,
             originY: posRef.current.y,
+            bottomSafe: getBottomSafeClearance(),
             moved: false,
             holdRecordingStarted: false,
           };
@@ -2863,7 +2887,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             cancelVoiceHoldTimer();
           }
           if (d.moved) {
-            setPos(clampOrbPosition({ x: d.originX + dx, y: d.originY + dy }));
+            setPos(clampOrbPosition({ x: d.originX + dx, y: d.originY + dy }, d.bottomSafe));
           }
         }}
         onPointerUp={(e) => {
@@ -2958,14 +2982,17 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
               aria-hidden="true"
               className="flex-1 flex items-center justify-center gap-[5px] h-[24px] pointer-events-none"
             >
-              {audioLevels.map((lvl, idx) => (
+              {WAVEFORM_BAR_INDICES.map((idx) => (
                 <span
                   key={`wb-${idx}`}
+                  ref={(el) => {
+                    waveformBarRefs.current[idx] = el;
+                  }}
                   style={{
-                    height: isSpeechSilent ? '3px' : `${Math.round(6 + lvl * 16)}px`,
+                    height: '3px',
                     width: '3px',
                   }}
-                  className={`rounded-full transition-[height,background-color] duration-100 ${
+                  className={`rounded-full transition-[height,background-color] duration-75 ${
                     isSpeechSilent ? 'bg-slate-400/80' : 'bg-white'
                   }`}
                 />
@@ -3005,3 +3032,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     </>
   );
 };
+
+export const PaperDenzelAssistant = React.memo(PaperDenzelAssistantInner);
+

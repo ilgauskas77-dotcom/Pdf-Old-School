@@ -137,13 +137,20 @@ const KNOWN_FEMALE_OR_NOVELTY_PATTERNS = [
   'zarvox',
 ];
 
+const WORD_REGEX_CACHE = new Map<string, RegExp>();
+
 function containsPattern(haystack: string, patterns: readonly string[]): boolean {
   for (const p of patterns) {
     if (p.includes('-') || p.includes(' ')) {
       if (haystack.includes(p)) return true;
     } else {
-      const escaped = p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      if (new RegExp(`\\b${escaped}\\b`, 'i').test(haystack)) return true;
+      let re = WORD_REGEX_CACHE.get(p);
+      if (!re) {
+        const escaped = p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        re = new RegExp(`\\b${escaped}\\b`, 'i');
+        WORD_REGEX_CACHE.set(p, re);
+      }
+      if (re.test(haystack)) return true;
     }
   }
   return false;
@@ -208,6 +215,15 @@ function warmUpVoices(): SpeechSynthesisVoice[] {
     });
   }
   return synth.getVoices();
+}
+
+if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+  window.setTimeout(() => {
+    const loaded = warmUpVoices();
+    if (loaded.length > 0 && !lockedVoiceURI) {
+      pickLockedDenzelVoice(loaded);
+    }
+  }, 120);
 }
 
 function pickLockedDenzelVoice(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice | null {

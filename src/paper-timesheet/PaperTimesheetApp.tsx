@@ -1,4 +1,13 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   AlertTriangle,
   Check,
@@ -13,17 +22,29 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { PaperAboutModal } from './PaperAboutModal';
 import { type AiAppliedPatch, PaperDenzelAssistant } from './PaperAssistant';
 import { PaperCardView } from './PaperCardView';
 import { PaperTimeQuickBar } from './PaperTimeQuickBar';
 import { MondayWeekStepper } from './MondayWeekStepper';
 import { PaperBottomBar, type BottomMenuId } from './PaperBottomBar';
-import { PaperCheckModal } from './PaperCheckModal';
-import { PaperPdfPreviewModal } from './PaperPdfPreviewModal';
-import { PaperSignatureDialog } from './PaperSignatureDialog';
-import { PaperToolsSheet, type ToolTab } from './PaperToolsSheet';
+import type { ToolTab } from './PaperToolsSheet';
 import { useOnlineStatus } from './usePWAInstall';
+
+const PaperAboutModal = lazy(() =>
+  import('./PaperAboutModal').then((m) => ({ default: m.PaperAboutModal }))
+);
+const PaperCheckModal = lazy(() =>
+  import('./PaperCheckModal').then((m) => ({ default: m.PaperCheckModal }))
+);
+const PaperPdfPreviewModal = lazy(() =>
+  import('./PaperPdfPreviewModal').then((m) => ({ default: m.PaperPdfPreviewModal }))
+);
+const PaperSignatureDialog = lazy(() =>
+  import('./PaperSignatureDialog').then((m) => ({ default: m.PaperSignatureDialog }))
+);
+const PaperToolsSheet = lazy(() =>
+  import('./PaperToolsSheet').then((m) => ({ default: m.PaperToolsSheet }))
+);
 import {
   PAPER_DAYS,
   applyPaperThemeMode,
@@ -186,7 +207,7 @@ interface CenteredPaperTextareaProps {
   caretAtEndOnFocus?: boolean;
 }
 
-const CenteredPaperTextarea: React.FC<CenteredPaperTextareaProps> = ({
+const CenteredPaperTextarea: React.FC<CenteredPaperTextareaProps> = React.memo(({
   cellKey,
   focusKey,
   ariaLabel,
@@ -209,11 +230,15 @@ const CenteredPaperTextarea: React.FC<CenteredPaperTextareaProps> = ({
 }) => {
   const ref = useRef<HTMLTextAreaElement | null>(null);
   const justFocusedRef = useRef(0);
+  const prevMeasureRef = useRef<string>('');
   const [isFocused, setIsFocused] = useState(false);
 
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
+    const measureKey = `${value}|${String(textStyle.fontSize)}|${String(boxStyle.width)}|${String(boxStyle.height)}`;
+    if (prevMeasureRef.current === measureKey) return;
+    prevMeasureRef.current = measureKey;
     el.style.height = 'auto';
     el.style.height = `${el.scrollHeight}px`;
   }, [value, textStyle.fontSize, boxStyle.width, boxStyle.height]);
@@ -297,7 +322,7 @@ const CenteredPaperTextarea: React.FC<CenteredPaperTextareaProps> = ({
       )}
     </div>
   );
-};
+});
 
 interface TapToFocusPaperInputProps {
   cellKey: string;
@@ -317,7 +342,7 @@ interface TapToFocusPaperInputProps {
   shouldAllowClickFocus: () => boolean;
 }
 
-const TapToFocusPaperInput: React.FC<TapToFocusPaperInputProps> = ({
+const TapToFocusPaperInput: React.FC<TapToFocusPaperInputProps> = React.memo(({
   cellKey,
   focusKey,
   inputMode,
@@ -392,7 +417,7 @@ const TapToFocusPaperInput: React.FC<TapToFocusPaperInputProps> = ({
       />
     </div>
   );
-};
+});
 
 export const PaperTimesheetApp: React.FC = () => {
   const isOnline = useOnlineStatus();
@@ -433,6 +458,7 @@ export const PaperTimesheetApp: React.FC = () => {
   const [showMissingHighlights, setShowMissingHighlights] = useState(false);
 
   const [pdfBusy, setPdfBusy] = useState(false);
+  const pdfBusyRef = useRef(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewBlob, setPreviewBlob] = useState<Blob | null>(null);
   const [previewFilename, setPreviewFilename] = useState('SPV_Timesheet.pdf');
@@ -461,6 +487,8 @@ export const PaperTimesheetApp: React.FC = () => {
     active: boolean;
     startDist: number;
     startPercent: number;
+    deskLeft: number;
+    deskTop: number;
     anchorSheetX: number;
     anchorSheetY: number;
     normX: number;
@@ -585,6 +613,32 @@ export const PaperTimesheetApp: React.FC = () => {
       cancelled = true;
     };
   }, [bgImage]);
+
+  // Idle preload PDF template bytes & font so export/share/preview feels instant
+  useEffect(() => {
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    let idleId: number | null = null;
+    let timerId: number | null = null;
+    const warm = () => {
+      void import('./pdfExport').then((m) => m.warmPaperPdfAssets());
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      idleId = win.requestIdleCallback(warm, { timeout: 2200 });
+    } else {
+      timerId = window.setTimeout(warm, 1200);
+    }
+    return () => {
+      if (idleId !== null && typeof win.cancelIdleCallback === 'function') {
+        win.cancelIdleCallback(idleId);
+      }
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const flushPendingSave = () => {
@@ -798,7 +852,7 @@ export const PaperTimesheetApp: React.FC = () => {
     [pushHistorySnapshot, scheduleDebouncedSave]
   );
 
-  const handleFieldFocus = (headerField?: 'employee' | 'foreman') => {
+  const handleFieldFocus = useCallback((headerField?: 'employee' | 'foreman') => {
     typingUndoCapturedRef.current = false;
     setActiveSheetTimeField(null);
     if (headerField) {
@@ -810,9 +864,9 @@ export const PaperTimesheetApp: React.FC = () => {
     } else {
       activeEditingFieldRef.current = null;
     }
-  };
+  }, []);
 
-  const handleDayFieldFocus = (dayIndex: number, field: keyof PaperDayRow) => {
+  const handleDayFieldFocus = useCallback((dayIndex: number, field: keyof PaperDayRow) => {
     lastFocusedCellRef.current = { dayIndex, field };
     typingUndoCapturedRef.current = false;
     activeEditingFieldRef.current = {
@@ -826,9 +880,9 @@ export const PaperTimesheetApp: React.FC = () => {
     } else {
       setActiveSheetTimeField(null);
     }
-  };
+  }, []);
 
-  const handleFieldBlur = () => {
+  const handleFieldBlur = useCallback(() => {
     typingUndoCapturedRef.current = false;
     flushDebouncedSave(sheetRef.current);
     const active = activeEditingFieldRef.current;
@@ -843,7 +897,7 @@ export const PaperTimesheetApp: React.FC = () => {
       }
       checkAutoCorrectionForPatchKey(active.patchKey, currentVal, active.fieldLabel);
     }
-  };
+  }, [checkAutoCorrectionForPatchKey, flushDebouncedSave]);
 
   const handleUndo = useCallback(() => {
     const stack = undoStackRef.current;
@@ -869,7 +923,7 @@ export const PaperTimesheetApp: React.FC = () => {
     setHistoryTick((t) => t + 1);
   }, [flushDebouncedSave]);
 
-  const handleClearDaysOnly = () => {
+  const handleClearDaysOnly = useCallback(() => {
     const next: PaperSheetData = {
       ...sheetRef.current,
       totalLodge: '',
@@ -877,9 +931,9 @@ export const PaperTimesheetApp: React.FC = () => {
       days: Array.from({ length: 7 }, blankPaperRow),
     };
     commitSheetWithHistory(next);
-  };
+  }, [commitSheetWithHistory]);
 
-  const handleClearJobsOnly = () => {
+  const handleClearJobsOnly = useCallback(() => {
     const hasJobs = sheetRef.current.days.some((row) =>
       Boolean(row.amWork.trim() || row.pmWork.trim())
     );
@@ -893,69 +947,78 @@ export const PaperTimesheetApp: React.FC = () => {
       })),
     };
     commitSheetWithHistory(next);
-  };
+  }, [commitSheetWithHistory]);
 
-  const handleClearSignature = () => {
+  const handleClearSignature = useCallback(() => {
     if (!sheetRef.current.signature) return;
     commitSheetWithHistory({ ...sheetRef.current, signature: null });
-  };
+  }, [commitSheetWithHistory]);
 
-  const handleClearAll = () => {
+  const handleClearAll = useCallback(() => {
     commitSheetWithHistory(blankPaperAppSheet(sheetRef.current.inkColor));
-  };
+  }, [commitSheetWithHistory]);
 
-  const updateDayField = (dayIndex: number, field: keyof PaperDayRow, value: string) => {
-    const days = sheetRef.current.days.map((row, i) => {
-      if (i !== dayIndex) return row;
-      const nextRow: PaperDayRow = { ...row, [field]: value };
-      if (value.trim()) {
-        delete nextRow.offLabel;
-      }
-      return nextRow;
-    });
-    commitTypingChange({ ...sheetRef.current, days });
-  };
+  const updateDayField = useCallback(
+    (dayIndex: number, field: keyof PaperDayRow, value: string) => {
+      const days = sheetRef.current.days.map((row, i) => {
+        if (i !== dayIndex) return row;
+        const nextRow: PaperDayRow = { ...row, [field]: value };
+        if (value.trim()) {
+          delete nextRow.offLabel;
+        }
+        return nextRow;
+      });
+      commitTypingChange({ ...sheetRef.current, days });
+    },
+    [commitTypingChange]
+  );
 
-  const handleTimeChange = (dayIndex: number, field: 'start' | 'finish', rawValue: string) => {
-    const val = sanitizeTimeTyping(rawValue);
-    const days = sheetRef.current.days.map((row, i) => {
-      if (i !== dayIndex) return row;
-      const nextStart = field === 'start' ? val : row.start;
-      const nextFinish = field === 'finish' ? val : row.finish;
-      const nextHours = calculatePaperDayHours(nextStart, nextFinish);
-      const nextRow: PaperDayRow = { ...row, [field]: val, hours: nextHours };
-      if (val.trim()) {
-        delete nextRow.offLabel;
-      }
-      return nextRow;
-    });
-    commitTypingChange({ ...sheetRef.current, days });
-  };
+  const handleTimeChange = useCallback(
+    (dayIndex: number, field: 'start' | 'finish', rawValue: string) => {
+      const val = sanitizeTimeTyping(rawValue);
+      const days = sheetRef.current.days.map((row, i) => {
+        if (i !== dayIndex) return row;
+        const nextStart = field === 'start' ? val : row.start;
+        const nextFinish = field === 'finish' ? val : row.finish;
+        const nextHours = calculatePaperDayHours(nextStart, nextFinish);
+        const nextRow: PaperDayRow = { ...row, [field]: val, hours: nextHours };
+        if (val.trim()) {
+          delete nextRow.offLabel;
+        }
+        return nextRow;
+      });
+      commitTypingChange({ ...sheetRef.current, days });
+    },
+    [commitTypingChange]
+  );
 
-  const handleTimeBlur = (dayIndex: number, field: 'start' | 'finish') => {
-    setActiveSheetTimeField((cur) =>
-      cur && cur.dayIndex === dayIndex && cur.field === field ? null : cur
-    );
-    const row = sheetRef.current.days[dayIndex];
-    if (!row) {
-      handleFieldBlur();
-      return;
-    }
-    const formatted = formatTimeOnBlur(row[field]);
-    const nextStart = field === 'start' ? formatted : row.start;
-    const nextFinish = field === 'finish' ? formatted : row.finish;
-    const nextHours = calculatePaperDayHours(nextStart, nextFinish);
-    if (formatted !== row[field] || nextHours !== row.hours) {
-      const days = sheetRef.current.days.map((r, i) =>
-        i === dayIndex ? { ...r, [field]: formatted, hours: nextHours } : r
+  const handleTimeBlur = useCallback(
+    (dayIndex: number, field: 'start' | 'finish') => {
+      setActiveSheetTimeField((cur) =>
+        cur && cur.dayIndex === dayIndex && cur.field === field ? null : cur
       );
-      const nextSheet = { ...sheetRef.current, days };
-      sheetRef.current = nextSheet;
-      setSheet(nextSheet);
-      savePaperAppSheet(nextSheet);
-    }
-    handleFieldBlur();
-  };
+      const row = sheetRef.current.days[dayIndex];
+      if (!row) {
+        handleFieldBlur();
+        return;
+      }
+      const formatted = formatTimeOnBlur(row[field]);
+      const nextStart = field === 'start' ? formatted : row.start;
+      const nextFinish = field === 'finish' ? formatted : row.finish;
+      const nextHours = calculatePaperDayHours(nextStart, nextFinish);
+      if (formatted !== row[field] || nextHours !== row.hours) {
+        const days = sheetRef.current.days.map((r, i) =>
+          i === dayIndex ? { ...r, [field]: formatted, hours: nextHours } : r
+        );
+        const nextSheet = { ...sheetRef.current, days };
+        sheetRef.current = nextSheet;
+        setSheet(nextSheet);
+        savePaperAppSheet(nextSheet);
+      }
+      handleFieldBlur();
+    },
+    [handleFieldBlur]
+  );
 
   const handleQuickTimePick = useCallback(
     (dayIndex: number, field: 'start' | 'finish', value: string) => {
@@ -1403,6 +1466,8 @@ export const PaperTimesheetApp: React.FC = () => {
         active: true,
         startDist: dist,
         startPercent,
+        deskLeft: deskRect.left,
+        deskTop: deskRect.top,
         anchorSheetX,
         anchorSheetY,
         normX: Math.min(1, Math.max(0, anchorSheetX / Math.max(1, sheetRect.width))),
@@ -1427,9 +1492,8 @@ export const PaperTimesheetApp: React.FC = () => {
       const t0 = e.touches[0];
       const t1 = e.touches[1];
       const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
-      const deskRect = desk.getBoundingClientRect();
-      const curMidDeskX = (t0.clientX + t1.clientX) / 2 - deskRect.left;
-      const curMidDeskY = (t0.clientY + t1.clientY) / 2 - deskRect.top;
+      const curMidDeskX = (t0.clientX + t1.clientX) / 2 - p.deskLeft;
+      const curMidDeskY = (t0.clientY + t1.clientY) / 2 - p.deskTop;
       const clampedPercent = Math.min(400, Math.max(100, p.startPercent * (dist / p.startDist)));
       const ratio = clampedPercent / p.startPercent;
       const tx = curMidDeskX - p.baseOffsetX - p.anchorSheetX * ratio;
@@ -1459,7 +1523,7 @@ export const PaperTimesheetApp: React.FC = () => {
     };
   }, [cancelPendingLongPress, viewMode]);
 
-  const handleToggleZoom = () => {
+  const handleToggleZoom = useCallback(() => {
     const desk = deskRef.current;
     resetDocZoom();
     if (zoomPercentRef.current > 105) {
@@ -1475,9 +1539,9 @@ export const PaperTimesheetApp: React.FC = () => {
       screenOffsetY: (desk?.clientHeight ?? 520) / 2,
     };
     setZoomPercent(220);
-  };
+  }, []);
 
-  const handleMaxZoom = () => {
+  const handleMaxZoom = useCallback(() => {
     const desk = deskRef.current;
     resetDocZoom();
     if (isFullScreen && zoomPercentRef.current >= 280) {
@@ -1494,7 +1558,7 @@ export const PaperTimesheetApp: React.FC = () => {
       screenOffsetY: (desk?.clientHeight ?? 520) / 2,
     };
     setZoomPercent(300);
-  };
+  }, [isFullScreen]);
 
   const handleDeskPointerDownCapture = (e: React.PointerEvent<HTMLDivElement>) => {
     if (pinchStateRef.current?.active || e.button !== 0) {
@@ -1587,73 +1651,78 @@ export const PaperTimesheetApp: React.FC = () => {
     }
   };
 
-  const handlePdfAction = async (action: 'send' | 'save' | 'print' | 'preview') => {
-    if (pdfBusy) return;
-    if (document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
-    }
-    setPdfBusy(true);
-    try {
-      const normalizedDays = sheetRef.current.days.map((row) => {
-        const start = row.start ? formatTimeOnBlur(row.start) : '';
-        const finish = row.finish ? formatTimeOnBlur(row.finish) : '';
-        const lodge = row.lodge ? formatLodgeOnBlur(row.lodge) || row.lodge : '';
-        const bothValid = timeToMinutes(start) !== null && timeToMinutes(finish) !== null;
-        const hours = !row.hours && bothValid ? calculatePaperDayHours(start, finish) : row.hours;
-        return { ...row, start, finish, lodge, hours };
-      });
-      const exportTotalLodge = sheetRef.current.totalLodge
-        ? formatLodgeOnBlur(sheetRef.current.totalLodge) || sheetRef.current.totalLodge
-        : '';
-      const exportSheet = {
-        ...sheetRef.current,
-        totalLodge: exportTotalLodge,
-        days: normalizedDays,
-      };
-      const {
-        createPaperSheetPdf,
-        downloadPaperPdf,
-        printPaperPdf,
-        sharePaperPdfOnDevice,
-      } = await import('./pdfExport');
-      const { blob, filename } = await createPaperSheetPdf(exportSheet);
-      setPreviewBlob(blob);
-      setPreviewFilename(filename);
-
-      if (action === 'send' || action === 'save' || action === 'print') {
-        setWeeksHistory(savePaperWeekSnapshot(exportSheet));
+  const handlePdfAction = useCallback(
+    async (action: 'send' | 'save' | 'print' | 'preview') => {
+      if (pdfBusyRef.current) return;
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
       }
+      pdfBusyRef.current = true;
+      setPdfBusy(true);
+      try {
+        const normalizedDays = sheetRef.current.days.map((row) => {
+          const start = row.start ? formatTimeOnBlur(row.start) : '';
+          const finish = row.finish ? formatTimeOnBlur(row.finish) : '';
+          const lodge = row.lodge ? formatLodgeOnBlur(row.lodge) || row.lodge : '';
+          const bothValid = timeToMinutes(start) !== null && timeToMinutes(finish) !== null;
+          const hours = !row.hours && bothValid ? calculatePaperDayHours(start, finish) : row.hours;
+          return { ...row, start, finish, lodge, hours };
+        });
+        const exportTotalLodge = sheetRef.current.totalLodge
+          ? formatLodgeOnBlur(sheetRef.current.totalLodge) || sheetRef.current.totalLodge
+          : '';
+        const exportSheet = {
+          ...sheetRef.current,
+          totalLodge: exportTotalLodge,
+          days: normalizedDays,
+        };
+        const {
+          createPaperSheetPdf,
+          downloadPaperPdf,
+          printPaperPdf,
+          sharePaperPdfOnDevice,
+        } = await import('./pdfExport');
+        const { blob, filename } = await createPaperSheetPdf(exportSheet);
+        setPreviewBlob(blob);
+        setPreviewFilename(filename);
 
-      if (action === 'preview') {
-        setActiveMenu(null);
-        setPreviewOpen(true);
-      } else if (action === 'save') {
-        downloadPaperPdf(blob, filename);
-        setActiveMenu(null);
-      } else if (action === 'send') {
-        const shareResult = await sharePaperPdfOnDevice(blob, filename, sheetRef.current);
-        if (shareResult !== 'cancelled') {
-          const learnedTemplate = recordConfirmedWeeklyTemplate(exportSheet);
-          if (learnedTemplate) {
-            showLearnedNoticeToast(
-              learnedTemplate.isNew
-                ? `Denzel learned ${learnedTemplate.template.name}`
-                : `Denzel strengthened ${learnedTemplate.template.name}`
-            );
+        if (action === 'send' || action === 'save' || action === 'print') {
+          setWeeksHistory(savePaperWeekSnapshot(exportSheet));
+        }
+
+        if (action === 'preview') {
+          setActiveMenu(null);
+          setPreviewOpen(true);
+        } else if (action === 'save') {
+          downloadPaperPdf(blob, filename);
+          setActiveMenu(null);
+        } else if (action === 'send') {
+          const shareResult = await sharePaperPdfOnDevice(blob, filename, sheetRef.current);
+          if (shareResult !== 'cancelled') {
+            const learnedTemplate = recordConfirmedWeeklyTemplate(exportSheet);
+            if (learnedTemplate) {
+              showLearnedNoticeToast(
+                learnedTemplate.isNew
+                  ? `Denzel learned ${learnedTemplate.template.name}`
+                  : `Denzel strengthened ${learnedTemplate.template.name}`
+              );
+            }
+          }
+          setActiveMenu(null);
+        } else if (action === 'print') {
+          const printed = await printPaperPdf(blob);
+          setActiveMenu(null);
+          if (!printed) {
+            downloadPaperPdf(blob, filename);
           }
         }
-        setActiveMenu(null);
-      } else if (action === 'print') {
-        const printed = await printPaperPdf(blob);
-        setActiveMenu(null);
-        if (!printed) {
-          downloadPaperPdf(blob, filename);
-        }
+      } finally {
+        pdfBusyRef.current = false;
+        setPdfBusy(false);
       }
-    } finally {
-      setPdfBusy(false);
-    }
-  };
+    },
+    [showLearnedNoticeToast]
+  );
 
   const handleSaveCurrentWeekSnapshot = useCallback(() => {
     setWeeksHistory(savePaperWeekSnapshot(sheetRef.current));
@@ -1783,12 +1852,138 @@ export const PaperTimesheetApp: React.FC = () => {
   const paperFontFamily =
     "var(--font-spv-paper), 'SPVPaperFont', 'Nimbus Sans', Arial, Helvetica, sans-serif";
 
-  const inkStyle: React.CSSProperties = {
-    color: sheet.inkColor === 'blue' ? '#173b8f' : '#18181b',
-    fontFamily: paperFontFamily,
-    fontSize: `${baseFontPx}px`,
-    lineHeight: 1.2,
-  };
+  const inkStyle = useMemo<React.CSSProperties>(
+    () => ({
+      color: sheet.inkColor === 'blue' ? '#173b8f' : '#18181b',
+      fontFamily: paperFontFamily,
+      fontSize: `${baseFontPx}px`,
+      lineHeight: 1.2,
+    }),
+    [sheet.inkColor, baseFontPx]
+  );
+
+  const assistantSheetStatus = useMemo(
+    () => ({
+      isSorted,
+      missingCount: missingItems.length,
+      missingLabels: missingItems.map((m) => m.label),
+      hoursDisplay: headerHoursDisplay,
+      lodgeDisplay: headerLodgeDisplay,
+      hasSignature: Boolean(sheet.signature),
+    }),
+    [isSorted, missingItems, headerHoursDisplay, headerLodgeDisplay, sheet.signature]
+  );
+
+  const handleAssistantUpdateSheet = useCallback(
+    (next: PaperSheetData) => commitSheetWithHistory(next, true),
+    [commitSheetWithHistory]
+  );
+  const handleAssistantOpenCheck = useCallback(() => {
+    setToolsOpen(false);
+    setShowMissingHighlights(true);
+    setCheckOpen(true);
+  }, []);
+  const handleAssistantSharePdf = useCallback(() => {
+    void handlePdfAction('send');
+  }, [handlePdfAction]);
+  const handleAssistantPreviewPdf = useCallback(() => {
+    void handlePdfAction('preview');
+  }, [handlePdfAction]);
+  const handleAssistantOpenSignature = useCallback(() => {
+    setToolsOpen(false);
+    setCheckOpen(false);
+    setSignatureOpen(true);
+  }, []);
+  const handleAssistantOpenBrain = useCallback(() => {
+    setCheckOpen(false);
+    setToolsOpenedFrom('tools');
+    setToolsInitialTab('brain');
+    setToolsInitialFocus(lastFocusedCellRef.current);
+    setToolsOpenSeq((s) => s + 1);
+    setToolsOpen(true);
+  }, []);
+
+  const handleCardOpenWeekPicker = useCallback(() => setWeekPickerOpen(true), []);
+  const handleCardOpenSignature = useCallback(() => setSignatureOpen(true), []);
+  const handleCardOpenSitesForDay = useCallback((dayIndex: number) => {
+    setCheckOpen(false);
+    setToolsOpenedFrom('week');
+    setToolsInitialTab('sites');
+    setToolsInitialFocus({ dayIndex, field: 'location' });
+    setToolsOpenSeq((s) => s + 1);
+    setToolsOpen(true);
+  }, []);
+  const handleCardOpenWorksForDay = useCallback((dayIndex: number, slot: 'amWork' | 'pmWork') => {
+    setCheckOpen(false);
+    setToolsOpenedFrom('tools');
+    setToolsInitialTab('works');
+    setToolsInitialFocus({ dayIndex, field: slot });
+    setToolsOpenSeq((s) => s + 1);
+    setToolsOpen(true);
+  }, []);
+
+  const handleBottomSetActiveMenu = useCallback((menu: BottomMenuId) => {
+    if (menu !== null) {
+      setToolsOpen(false);
+      setCheckOpen(false);
+    }
+    setActiveMenu(menu);
+  }, []);
+  const handleBottomOpenTools = useCallback(() => {
+    setCheckOpen(false);
+    if (toolsOpen && toolsOpenedFrom === 'tools') {
+      setToolsOpen(false);
+      return;
+    }
+    setToolsOpenedFrom('tools');
+    setToolsInitialTab('pay');
+    setToolsInitialFocus(lastFocusedCellRef.current);
+    setToolsOpenSeq((s) => s + 1);
+    setToolsOpen(true);
+  }, [toolsOpen, toolsOpenedFrom]);
+  const handleBottomOpenWorks = useCallback(() => {
+    setCheckOpen(false);
+    setToolsOpenedFrom('tools');
+    setToolsInitialTab('works');
+    setToolsInitialFocus(lastFocusedCellRef.current);
+    setToolsOpenSeq((s) => s + 1);
+    setToolsOpen(true);
+  }, []);
+  const handleBottomOpenSites = useCallback(() => {
+    setCheckOpen(false);
+    if (toolsOpen && toolsOpenedFrom === 'week') {
+      setToolsOpen(false);
+      return;
+    }
+    setToolsOpenedFrom('week');
+    setToolsInitialTab('sites');
+    setToolsInitialFocus(lastFocusedCellRef.current);
+    setToolsOpenSeq((s) => s + 1);
+    setToolsOpen(true);
+  }, [toolsOpen, toolsOpenedFrom]);
+  const handleBottomToggleZoom = useCallback(() => {
+    setCheckOpen(false);
+    setToolsOpen(false);
+    if (viewModeRef.current === 'cards') {
+      switchViewMode('sheet');
+      setZoomPercent(100);
+      return;
+    }
+    handleToggleZoom();
+  }, [handleToggleZoom, switchViewMode]);
+  const handleBottomResetZoom = useCallback(() => {
+    setCheckOpen(false);
+    setToolsOpen(false);
+    if (viewModeRef.current === 'cards') {
+      switchViewMode('sheet');
+    }
+    handleMaxZoom();
+  }, [handleMaxZoom, switchViewMode]);
+  const handleBottomOpenCheck = useCallback(() => {
+    setToolsOpen(false);
+    setShowMissingHighlights(true);
+    setCheckOpen((v) => !v);
+  }, []);
 
   const placeholderInkClass =
     sheet.inkColor === 'blue' ? 'placeholder:text-[#173b8f]/35' : 'placeholder:text-zinc-900/35';
@@ -1940,27 +2135,13 @@ export const PaperTimesheetApp: React.FC = () => {
           sheet={sheet}
           onUpdateSheetTyping={commitTypingChange}
           onCommitSheet={commitSheetWithHistory}
-          onFieldFocus={(headerField) => handleFieldFocus(headerField)}
+          onFieldFocus={handleFieldFocus}
           onDayFieldFocus={handleDayFieldFocus}
           onFieldBlur={handleFieldBlur}
-          onOpenWeekPicker={() => setWeekPickerOpen(true)}
-          onOpenSignature={() => setSignatureOpen(true)}
-          onOpenSitesForDay={(dayIndex) => {
-            setCheckOpen(false);
-            setToolsOpenedFrom('week');
-            setToolsInitialTab('sites');
-            setToolsInitialFocus({ dayIndex, field: 'location' });
-            setToolsOpenSeq((s) => s + 1);
-            setToolsOpen(true);
-          }}
-          onOpenWorksForDay={(dayIndex, slot) => {
-            setCheckOpen(false);
-            setToolsOpenedFrom('tools');
-            setToolsInitialTab('works');
-            setToolsInitialFocus({ dayIndex, field: slot });
-            setToolsOpenSeq((s) => s + 1);
-            setToolsOpen(true);
-          }}
+          onOpenWeekPicker={handleCardOpenWeekPicker}
+          onOpenSignature={handleCardOpenSignature}
+          onOpenSitesForDay={handleCardOpenSitesForDay}
+          onOpenWorksForDay={handleCardOpenWorksForDay}
         />
       ) : (
       <div
@@ -2676,13 +2857,7 @@ export const PaperTimesheetApp: React.FC = () => {
       <PaperBottomBar
         sheet={sheet}
         activeMenu={activeMenu}
-        onSetActiveMenu={(menu) => {
-          if (menu !== null) {
-            setToolsOpen(false);
-            setCheckOpen(false);
-          }
-          setActiveMenu(menu);
-        }}
+        onSetActiveMenu={handleBottomSetActiveMenu}
         undoCount={undoCount}
         redoCount={redoCount}
         onUndo={handleUndo}
@@ -2694,65 +2869,16 @@ export const PaperTimesheetApp: React.FC = () => {
         onClearAll={handleClearAll}
         toolsOpen={toolsOpen}
         sitesOpen={toolsOpen && toolsOpenedFrom === 'week'}
-        onOpenTools={() => {
-          setCheckOpen(false);
-          if (toolsOpen && toolsOpenedFrom === 'tools') {
-            setToolsOpen(false);
-            return;
-          }
-          setToolsOpenedFrom('tools');
-          setToolsInitialTab('pay');
-          setToolsInitialFocus(lastFocusedCellRef.current);
-          setToolsOpenSeq((s) => s + 1);
-          setToolsOpen(true);
-        }}
-        onOpenWorks={() => {
-          setCheckOpen(false);
-          setToolsOpenedFrom('tools');
-          setToolsInitialTab('works');
-          setToolsInitialFocus(lastFocusedCellRef.current);
-          setToolsOpenSeq((s) => s + 1);
-          setToolsOpen(true);
-        }}
-        onOpenSites={() => {
-          setCheckOpen(false);
-          if (toolsOpen && toolsOpenedFrom === 'week') {
-            setToolsOpen(false);
-            return;
-          }
-          setToolsOpenedFrom('week');
-          setToolsInitialTab('sites');
-          setToolsInitialFocus(lastFocusedCellRef.current);
-          setToolsOpenSeq((s) => s + 1);
-          setToolsOpen(true);
-        }}
+        onOpenTools={handleBottomOpenTools}
+        onOpenWorks={handleBottomOpenWorks}
+        onOpenSites={handleBottomOpenSites}
         zoomPercent={zoomPercent}
-        onToggleZoom={() => {
-          setCheckOpen(false);
-          setToolsOpen(false);
-          if (viewMode === 'cards') {
-            switchViewMode('sheet');
-            setZoomPercent(100);
-            return;
-          }
-          handleToggleZoom();
-        }}
-        onResetZoom={() => {
-          setCheckOpen(false);
-          setToolsOpen(false);
-          if (viewMode === 'cards') {
-            switchViewMode('sheet');
-          }
-          handleMaxZoom();
-        }}
+        onToggleZoom={handleBottomToggleZoom}
+        onResetZoom={handleBottomResetZoom}
         pdfBusy={pdfBusy}
         missingCount={missingItems.length}
         checkOpen={checkOpen}
-        onOpenCheck={() => {
-          setToolsOpen(false);
-          setShowMissingHighlights(true);
-          setCheckOpen((v) => !v);
-        }}
+        onOpenCheck={handleBottomOpenCheck}
         onPdfAction={handlePdfAction}
         weeksHistory={weeksHistory}
         onLoadSavedWeek={handleLoadSavedWeek}
@@ -2761,56 +2887,63 @@ export const PaperTimesheetApp: React.FC = () => {
         onDeleteSavedWeek={handleDeleteSavedWeek}
       />
 
-      {/* Dedicated Paper Tools Modal (Pay, Works, Sites, Brain) */}
-      <PaperToolsSheet
-        open={toolsOpen}
-        sheet={sheet}
-        initialTab={toolsInitialTab}
-        openSeq={toolsOpenSeq}
-        initialFocus={toolsInitialFocus}
-        onClose={() => setToolsOpen(false)}
-        onUpdateSheet={commitSheetWithHistory}
-      />
+      {/* Lazy-mounted heavy modals so initial render & cell typing stay fast */}
+      <Suspense fallback={null}>
+        {toolsOpen && (
+          <PaperToolsSheet
+            open={toolsOpen}
+            sheet={sheet}
+            initialTab={toolsInitialTab}
+            openSeq={toolsOpenSeq}
+            initialFocus={toolsInitialFocus}
+            onClose={() => setToolsOpen(false)}
+            onUpdateSheet={commitSheetWithHistory}
+          />
+        )}
 
-      {/* Foreman Signature Pad */}
-      <PaperSignatureDialog
-        open={signatureOpen}
-        initialSignature={sheet.signature}
-        inkColor={sheet.inkColor}
-        onClose={() => setSignatureOpen(false)}
-        onSave={(sig) => commitSheetWithHistory({ ...sheet, signature: sig })}
-      />
+        {signatureOpen && (
+          <PaperSignatureDialog
+            open={signatureOpen}
+            initialSignature={sheet.signature}
+            inkColor={sheet.inkColor}
+            onClose={() => setSignatureOpen(false)}
+            onSave={(sig) => commitSheetWithHistory({ ...sheet, signature: sig })}
+          />
+        )}
 
-      {/* Missing Cells & Rows Check Modal */}
-      <PaperCheckModal
-        open={checkOpen}
-        missing={missingItems}
-        completionPercent={completion.percent}
-        hoursDisplay={headerHoursDisplay}
-        lodgeDisplay={headerLodgeDisplay}
-        highlightsVisible={showMissingHighlights}
-        onClose={() => setCheckOpen(false)}
-        onJumpToMissing={handleJumpToMissing}
-        onToggleHighlights={() => setShowMissingHighlights((v) => !v)}
-        onOpenPreview={() => handlePdfAction('preview')}
-        onShare={() => handlePdfAction('send')}
-      />
+        {checkOpen && (
+          <PaperCheckModal
+            open={checkOpen}
+            missing={missingItems}
+            completionPercent={completion.percent}
+            hoursDisplay={headerHoursDisplay}
+            lodgeDisplay={headerLodgeDisplay}
+            highlightsVisible={showMissingHighlights}
+            onClose={() => setCheckOpen(false)}
+            onJumpToMissing={handleJumpToMissing}
+            onToggleHighlights={() => setShowMissingHighlights((v) => !v)}
+            onOpenPreview={() => void handlePdfAction('preview')}
+            onShare={() => void handlePdfAction('send')}
+          />
+        )}
 
-      {/* Official PDF Preview Modal */}
-      <PaperPdfPreviewModal
-        open={previewOpen}
-        pdfBlob={previewBlob}
-        filename={previewFilename}
-        missingItems={missingItems}
-        onClose={() => setPreviewOpen(false)}
-        onOpenCheck={() => {
-          setShowMissingHighlights(true);
-          setCheckOpen(true);
-        }}
-        onSend={() => handlePdfAction('send')}
-        onSave={() => handlePdfAction('save')}
-        onPrint={() => handlePdfAction('print')}
-      />
+        {previewOpen && (
+          <PaperPdfPreviewModal
+            open={previewOpen}
+            pdfBlob={previewBlob}
+            filename={previewFilename}
+            missingItems={missingItems}
+            onClose={() => setPreviewOpen(false)}
+            onOpenCheck={() => {
+              setShowMissingHighlights(true);
+              setCheckOpen(true);
+            }}
+            onSend={() => void handlePdfAction('send')}
+            onSave={() => void handlePdfAction('save')}
+            onPrint={() => void handlePdfAction('print')}
+          />
+        )}
+      </Suspense>
 
       {/* Minimal Yes / No Clear Popover anchored right next to the target cell */}
       {pendingClearTarget && (() => {
@@ -2936,7 +3069,11 @@ export const PaperTimesheetApp: React.FC = () => {
       )}
 
       {/* Quick Guide & Phone Install Info Modal */}
-      <PaperAboutModal open={aboutOpen} onClose={() => setAboutOpen(false)} />
+      <Suspense fallback={null}>
+        {aboutOpen && (
+          <PaperAboutModal open={aboutOpen} onClose={() => setAboutOpen(false)} />
+        )}
+      </Suspense>
 
       {/* Denzel Single-Button Voice & Type Assistant */}
       <PaperDenzelAssistant
@@ -2954,37 +3091,15 @@ export const PaperTimesheetApp: React.FC = () => {
         lastSavedWeek={weeksHistory[0]?.sheet ?? null}
         weeksHistory={weeksHistory}
         undoCount={undoCount}
-        sheetStatus={{
-          isSorted,
-          missingCount: missingItems.length,
-          missingLabels: missingItems.map((m) => m.label),
-          hoursDisplay: headerHoursDisplay,
-          lodgeDisplay: headerLodgeDisplay,
-          hasSignature: Boolean(sheet.signature),
-        }}
-        onUpdateSheet={(next) => commitSheetWithHistory(next, true)}
+        sheetStatus={assistantSheetStatus}
+        onUpdateSheet={handleAssistantUpdateSheet}
         onAiPatchedFields={recordAiPatchedFields}
         onUndo={handleUndo}
-        onOpenCheck={() => {
-          setToolsOpen(false);
-          setShowMissingHighlights(true);
-          setCheckOpen(true);
-        }}
-        onSharePdf={() => void handlePdfAction('send')}
-        onPreviewPdf={() => void handlePdfAction('preview')}
-        onOpenSignature={() => {
-          setToolsOpen(false);
-          setCheckOpen(false);
-          setSignatureOpen(true);
-        }}
-        onOpenBrain={() => {
-          setCheckOpen(false);
-          setToolsOpenedFrom('tools');
-          setToolsInitialTab('brain');
-          setToolsInitialFocus(lastFocusedCellRef.current);
-          setToolsOpenSeq((s) => s + 1);
-          setToolsOpen(true);
-        }}
+        onOpenCheck={handleAssistantOpenCheck}
+        onSharePdf={handleAssistantSharePdf}
+        onPreviewPdf={handleAssistantPreviewPdf}
+        onOpenSignature={handleAssistantOpenSignature}
+        onOpenBrain={handleAssistantOpenBrain}
       />
     </div>
   );

@@ -42,7 +42,7 @@ interface PaperCardViewProps {
 const START_CHIPS = ['07:00', '07:30', '08:00'] as const;
 const FINISH_CHIPS = ['16:30', '18:00', '19:00'] as const;
 
-export const PaperCardView: React.FC<PaperCardViewProps> = ({
+const PaperCardViewInner: React.FC<PaperCardViewProps> = ({
   sheet,
   onUpdateSheetTyping,
   onCommitSheet,
@@ -763,3 +763,5 @@ export const PaperCardView: React.FC<PaperCardViewProps> = ({
     </div>
   );
 };
+
+export const PaperCardView = React.memo(PaperCardViewInner);

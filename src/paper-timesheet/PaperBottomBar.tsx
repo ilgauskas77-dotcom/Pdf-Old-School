@@ -64,7 +64,7 @@ interface PaperBottomBarProps {
   onDeleteSavedWeek: (id: string) => void;
 }
 
-export const PaperBottomBar: React.FC<PaperBottomBarProps> = ({
+const PaperBottomBarInner: React.FC<PaperBottomBarProps> = ({
   sheet,
   activeMenu,
   onSetActiveMenu,
@@ -869,3 +869,5 @@ export const PaperBottomBar: React.FC<PaperBottomBarProps> = ({
     </>
   );
 };
+
+export const PaperBottomBar = React.memo(PaperBottomBarInner);

@@ -40,6 +40,26 @@ const LEGACY_PAPER_SITE_PRESETS_KEYS = [
   'spv-paper-app-site-presets-v1',
 ];
 
+let cachedWorkCategories: PaperWorkCategory[] | null = null;
+let cachedSitePresets: string[] | null = null;
+let cachedWeeksHistory: PaperSavedWeek[] | null = null;
+let cachedDenzelMemory: string[] | null = null;
+let cachedDenzelCorrections: DenzelCorrection[] | null = null;
+let cachedDenzelChat: DenzelChatTurn[] | null = null;
+let cachedWeeklyTemplates: DenzelWeeklyTemplate[] | null = null;
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', () => {
+    cachedWorkCategories = null;
+    cachedSitePresets = null;
+    cachedWeeksHistory = null;
+    cachedDenzelMemory = null;
+    cachedDenzelCorrections = null;
+    cachedDenzelChat = null;
+    cachedWeeklyTemplates = null;
+  });
+}
+
 export const DEFAULT_PAPER_WORK_CATEGORIES: PaperWorkCategory[] = [
   {
     id: 'doors-frames-ironmongery',
@@ -445,6 +465,9 @@ function normaliseWorkCategories(raw: unknown): PaperWorkCategory[] {
 }
 
 export function loadPaperWorkCategories(): PaperWorkCategory[] {
+  if (cachedWorkCategories) {
+    return cachedWorkCategories.map((c) => ({ ...c, items: [...c.items] }));
+  }
   try {
     const raw = localStorage.getItem(PAPER_WORK_PRESETS_KEY);
     if (raw) {
@@ -464,7 +487,8 @@ export function loadPaperWorkCategories(): PaperWorkCategory[] {
         }
         localStorage.setItem(PAPER_WORK_PRESETS_KEY, JSON.stringify(cats));
       }
-      return cats;
+      cachedWorkCategories = cats;
+      return cats.map((c) => ({ ...c, items: [...c.items] }));
     }
     const defaults = cloneDefaultWorkCategories();
     const defaultItemSet = new Set(DEFAULT_PAPER_WORK_PRESETS.map((i) => i.toLowerCase()));
@@ -481,10 +505,12 @@ export function loadPaperWorkCategories(): PaperWorkCategory[] {
           ...defaults,
         ];
         localStorage.setItem(PAPER_WORK_PRESETS_KEY, JSON.stringify(merged));
-        return merged;
+        cachedWorkCategories = merged;
+        return merged.map((c) => ({ ...c, items: [...c.items] }));
       }
     }
-    return defaults;
+    cachedWorkCategories = defaults;
+    return cloneDefaultWorkCategories();
   } catch {
     return cloneDefaultWorkCategories();
   }
@@ -492,10 +518,9 @@ export function loadPaperWorkCategories(): PaperWorkCategory[] {
 
 export function savePaperWorkCategories(categories: PaperWorkCategory[]): void {
   try {
-    localStorage.setItem(
-      PAPER_WORK_PRESETS_KEY,
-      JSON.stringify(normaliseWorkCategories(categories))
-    );
+    const normalized = normaliseWorkCategories(categories);
+    cachedWorkCategories = normalized;
+    localStorage.setItem(PAPER_WORK_PRESETS_KEY, JSON.stringify(normalized));
   } catch {
     // ignore storage errors
   }
@@ -510,10 +535,15 @@ const LEGACY_DEFAULT_SITES = new Set([
 ]);
 
 export function loadPaperSitePresets(): string[] {
+  if (cachedSitePresets) {
+    return [...cachedSitePresets];
+  }
   try {
     const raw = localStorage.getItem(PAPER_SITE_PRESETS_KEY);
     if (raw) {
-      return normalisePresetList(JSON.parse(raw), 180);
+      const normalized = normalisePresetList(JSON.parse(raw), 180);
+      cachedSitePresets = normalized;
+      return [...normalized];
     }
     for (const legacyKey of LEGACY_PAPER_SITE_PRESETS_KEYS) {
       const legacyRaw = localStorage.getItem(legacyKey);
@@ -526,9 +556,11 @@ export function loadPaperSitePresets(): string[] {
           180
         );
         localStorage.setItem(PAPER_SITE_PRESETS_KEY, JSON.stringify(merged));
-        return merged;
+        cachedSitePresets = merged;
+        return [...merged];
       }
     }
+    cachedSitePresets = [...DEFAULT_PAPER_SITE_PRESETS];
     return [...DEFAULT_PAPER_SITE_PRESETS];
   } catch {
     return [...DEFAULT_PAPER_SITE_PRESETS];
@@ -537,10 +569,9 @@ export function loadPaperSitePresets(): string[] {
 
 export function savePaperSitePresets(items: string[]): void {
   try {
-    localStorage.setItem(
-      PAPER_SITE_PRESETS_KEY,
-      JSON.stringify(normalisePresetList(items, 180))
-    );
+    const normalized = normalisePresetList(items, 180);
+    cachedSitePresets = normalized;
+    localStorage.setItem(PAPER_SITE_PRESETS_KEY, JSON.stringify(normalized));
   } catch {
     // ignore storage errors
   }
@@ -716,12 +747,21 @@ export function savePaperAppSheet(sheet: PaperSheetData): boolean {
 }
 
 export function loadPaperWeeksHistory(): PaperSavedWeek[] {
+  if (cachedWeeksHistory) {
+    return cachedWeeksHistory;
+  }
   try {
     const raw = localStorage.getItem(PAPER_HISTORY_KEY);
-    if (!raw) return [];
+    if (!raw) {
+      cachedWeeksHistory = [];
+      return [];
+    }
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
+    if (!Array.isArray(parsed)) {
+      cachedWeeksHistory = [];
+      return [];
+    }
+    const normalized = parsed
       .filter(
         (x): x is PaperSavedWeek =>
           Boolean(
@@ -742,6 +782,8 @@ export function loadPaperWeeksHistory(): PaperSavedWeek[] {
         sheet: normalisePaperAppSheet(item.sheet),
       }))
       .slice(0, 24);
+    cachedWeeksHistory = normalized;
+    return normalized;
   } catch {
     return [];
   }
@@ -784,6 +826,7 @@ export function savePaperWeekSnapshot(sheet: PaperSheetData): PaperSavedWeek[] {
 
   const filtered = currentList.filter((item) => item.id !== entry.id);
   const next = [entry, ...filtered].slice(0, 24);
+  cachedWeeksHistory = next;
   try {
     localStorage.setItem(PAPER_HISTORY_KEY, JSON.stringify(next));
   } catch {
@@ -794,6 +837,7 @@ export function savePaperWeekSnapshot(sheet: PaperSheetData): PaperSavedWeek[] {
 
 export function deletePaperWeekFromHistory(id: string): PaperSavedWeek[] {
   const next = loadPaperWeeksHistory().filter((item) => item.id !== id);
+  cachedWeeksHistory = next;
   try {
     localStorage.setItem(PAPER_HISTORY_KEY, JSON.stringify(next));
   } catch {
@@ -1560,16 +1604,25 @@ export function savePaperViewMode(mode: PaperViewMode): void {
 
 export function loadDenzelMemoryList(): string[] {
   if (typeof window === 'undefined') return [];
+  if (cachedDenzelMemory) return [...cachedDenzelMemory];
   try {
     const raw = localStorage.getItem(DENZEL_MEMORY_STORAGE_KEY);
-    if (!raw) return [];
+    if (!raw) {
+      cachedDenzelMemory = [];
+      return [];
+    }
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
+    if (!Array.isArray(parsed)) {
+      cachedDenzelMemory = [];
+      return [];
+    }
+    const list = parsed
       .filter((x): x is string => typeof x === 'string')
       .map((x) => x.trim().slice(0, 180))
       .filter(Boolean)
       .slice(0, 50);
+    cachedDenzelMemory = list;
+    return [...list];
   } catch {
     return [];
   }
@@ -1578,7 +1631,9 @@ export function loadDenzelMemoryList(): string[] {
 export function saveDenzelMemoryList(items: string[]): void {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(DENZEL_MEMORY_STORAGE_KEY, JSON.stringify(items.slice(0, 50)));
+    const trimmed = items.slice(0, 50);
+    cachedDenzelMemory = [...trimmed];
+    localStorage.setItem(DENZEL_MEMORY_STORAGE_KEY, JSON.stringify(trimmed));
     emitDenzelBrainUpdated();
   } catch {
     // ignore storage errors
@@ -1587,12 +1642,19 @@ export function saveDenzelMemoryList(items: string[]): void {
 
 export function loadDenzelCorrections(): DenzelCorrection[] {
   if (typeof window === 'undefined') return [];
+  if (cachedDenzelCorrections) return cachedDenzelCorrections;
   try {
     const raw = localStorage.getItem(DENZEL_CORRECTIONS_STORAGE_KEY);
-    if (!raw) return [];
+    if (!raw) {
+      cachedDenzelCorrections = [];
+      return [];
+    }
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
+    if (!Array.isArray(parsed)) {
+      cachedDenzelCorrections = [];
+      return [];
+    }
+    const normalized = parsed
       .filter(
         (x): x is DenzelCorrection =>
           Boolean(
@@ -1612,6 +1674,8 @@ export function loadDenzelCorrections(): DenzelCorrection[] {
       }))
       .filter((x) => x.wrongValue && x.rightValue)
       .slice(0, 30);
+    cachedDenzelCorrections = normalized;
+    return normalized;
   } catch {
     return [];
   }
@@ -1620,7 +1684,9 @@ export function loadDenzelCorrections(): DenzelCorrection[] {
 export function saveDenzelCorrections(items: DenzelCorrection[]): void {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(DENZEL_CORRECTIONS_STORAGE_KEY, JSON.stringify(items.slice(0, 30)));
+    const trimmed = items.slice(0, 30);
+    cachedDenzelCorrections = trimmed;
+    localStorage.setItem(DENZEL_CORRECTIONS_STORAGE_KEY, JSON.stringify(trimmed));
     emitDenzelBrainUpdated();
   } catch {
     // ignore storage errors
@@ -1664,13 +1730,24 @@ export function recordDenzelCorrection(
 
 export function loadDenzelChatHistory(): DenzelChatTurn[] {
   if (typeof window === 'undefined') return [];
+  const cutoff = Date.now() - 45 * 60 * 1000;
+  if (cachedDenzelChat) {
+    const fresh = cachedDenzelChat.filter((x) => x.timestamp >= cutoff).slice(-8);
+    cachedDenzelChat = fresh;
+    return fresh;
+  }
   try {
     const raw = localStorage.getItem(DENZEL_CHAT_STORAGE_KEY);
-    if (!raw) return [];
+    if (!raw) {
+      cachedDenzelChat = [];
+      return [];
+    }
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const cutoff = Date.now() - 45 * 60 * 1000;
-    return parsed
+    if (!Array.isArray(parsed)) {
+      cachedDenzelChat = [];
+      return [];
+    }
+    const filtered = parsed
       .filter(
         (x): x is DenzelChatTurn =>
           Boolean(
@@ -1683,6 +1760,8 @@ export function loadDenzelChatHistory(): DenzelChatTurn[] {
           )
       )
       .slice(-8);
+    cachedDenzelChat = filtered;
+    return filtered;
   } catch {
     return [];
   }
@@ -1692,6 +1771,7 @@ export function appendDenzelChatTurns(turns: DenzelChatTurn[]): DenzelChatTurn[]
   if (typeof window === 'undefined') return [];
   const existing = loadDenzelChatHistory();
   const next = [...existing, ...turns].slice(-8);
+  cachedDenzelChat = next;
   try {
     localStorage.setItem(DENZEL_CHAT_STORAGE_KEY, JSON.stringify(next));
   } catch {
@@ -1702,6 +1782,7 @@ export function appendDenzelChatTurns(turns: DenzelChatTurn[]): DenzelChatTurn[]
 
 export function clearDenzelChatHistory(): void {
   if (typeof window === 'undefined') return;
+  cachedDenzelChat = [];
   try {
     localStorage.removeItem(DENZEL_CHAT_STORAGE_KEY);
     emitDenzelBrainUpdated();
@@ -1819,12 +1900,19 @@ function getNextTemplateName(existing: DenzelWeeklyTemplate[]): string {
 
 export function loadDenzelWeeklyTemplates(): DenzelWeeklyTemplate[] {
   if (typeof window === 'undefined') return [];
+  if (cachedWeeklyTemplates) return cachedWeeklyTemplates;
   try {
     const raw = localStorage.getItem(DENZEL_WEEKLY_TEMPLATES_KEY);
-    if (!raw) return [];
+    if (!raw) {
+      cachedWeeklyTemplates = [];
+      return [];
+    }
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
+    if (!Array.isArray(parsed)) {
+      cachedWeeklyTemplates = [];
+      return [];
+    }
+    const normalized = parsed
       .filter(
         (x): x is DenzelWeeklyTemplate =>
           Boolean(
@@ -1899,6 +1987,8 @@ export function loadDenzelWeeklyTemplates(): DenzelWeeklyTemplate[] {
       })
       .filter((x) => x.days.length >= 5)
       .slice(0, MAX_WEEKLY_TEMPLATES);
+    cachedWeeklyTemplates = normalized;
+    return normalized;
   } catch {
     return [];
   }
@@ -1907,10 +1997,9 @@ export function loadDenzelWeeklyTemplates(): DenzelWeeklyTemplate[] {
 export function saveDenzelWeeklyTemplates(items: DenzelWeeklyTemplate[]): void {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(
-      DENZEL_WEEKLY_TEMPLATES_KEY,
-      JSON.stringify(items.slice(0, MAX_WEEKLY_TEMPLATES))
-    );
+    const trimmed = items.slice(0, MAX_WEEKLY_TEMPLATES);
+    cachedWeeklyTemplates = trimmed;
+    localStorage.setItem(DENZEL_WEEKLY_TEMPLATES_KEY, JSON.stringify(trimmed));
     emitDenzelBrainUpdated();
   } catch {
     // ignore storage errors

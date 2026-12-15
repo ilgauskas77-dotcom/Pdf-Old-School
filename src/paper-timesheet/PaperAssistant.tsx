@@ -2354,7 +2354,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                 {resultToast.title}
               </span>
             </div>
-            <div className="flex items-center gap-0.5 shrink-0 -mt-1 -mr-1">
+            <div className="flex items-center gap-1 shrink-0 -mt-0.5 -mr-1">
               <button
                 type="button"
                 onClick={() => {
@@ -2369,17 +2369,28 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                   }
                 }}
                 title={voiceReplyEnabled ? 'Mute Denzel voice' : 'Unmute Denzel voice'}
-                aria-label={voiceReplyEnabled ? 'Mute Denzel voice' : 'Unmute Denzel voice'}
-                className={`min-h-[30px] min-w-[30px] rounded-lg flex items-center justify-center cursor-pointer ${
+                aria-label={voiceReplyEnabled ? 'Mute Denzel voice' : 'Listen (voice muted)'}
+                aria-pressed={voiceReplyEnabled}
+                className={`min-h-[28px] px-2 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors ${
                   resultToast.isChat
-                    ? 'text-white/75 hover:text-white hover:bg-white/10'
-                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-300 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10'
+                    ? voiceReplyEnabled
+                      ? 'border-white/25 bg-white/10 text-white hover:bg-white/20'
+                      : 'border-white/15 bg-white/5 text-white/60 hover:bg-white/15 hover:text-white'
+                    : voiceReplyEnabled
+                      ? 'border-slate-300 dark:border-slate-600 bg-slate-100/90 dark:bg-slate-800 text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-slate-700'
+                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-200'
                 }`}
               >
                 {voiceReplyEnabled ? (
-                  <Volume2 className="w-3.5 h-3.5" />
+                  <>
+                    <Volume2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Listen</span>
+                  </>
                 ) : (
-                  <VolumeX className="w-3.5 h-3.5" />
+                  <>
+                    <VolumeX className="w-3.5 h-3.5 shrink-0" />
+                    <span className="line-through">Listen</span>
+                  </>
                 )}
               </button>
               <button
@@ -2389,7 +2400,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                   setResultToast(null);
                 }}
                 aria-label="Close"
-                className={`min-h-[30px] min-w-[30px] rounded-lg flex items-center justify-center cursor-pointer ${
+                className={`min-h-[28px] min-w-[28px] rounded-lg flex items-center justify-center cursor-pointer ${
                   resultToast.isChat
                     ? 'text-white/70 hover:text-white hover:bg-white/10'
                     : 'text-slate-500 hover:text-slate-800 dark:text-slate-300 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10'
@@ -2535,15 +2546,14 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             </p>
           )}
 
-          {/* Quick Retry, Undo, Listen, Type msg, Fix & Learn, Brain & Action Row */}
+          {/* Quick Retry, Undo, Type msg, Fix & Learn, Brain & Action Row */}
           {(resultToast.canRetry ||
             resultToast.canUndo ||
             resultToast.action !== 'none' ||
             resultToast.isSortedSuccess ||
             resultToast.isChat ||
             resultToast.isRepeat ||
-            resultToast.isError ||
-            Boolean(resultToast.reply)) && (
+            resultToast.isError) && (
             <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
               {resultToast.canRetry && (
                 <button
@@ -2567,23 +2577,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                 >
                   <RotateCcw className="w-3 h-3" />
                   <span>Undo</span>
-                </button>
-              )}
-              {resultToast.reply && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    unlockDenzelPlaybackAudio();
-                    speakDenzelReply(resultToast.reply, true);
-                  }}
-                  className={`min-h-[32px] px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer ${
-                    resultToast.isChat
-                      ? 'border-white/25 bg-white/10 text-white hover:bg-white/20'
-                      : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
-                  }`}
-                >
-                  <Volume2 className="w-3 h-3" />
-                  <span>Listen</span>
                 </button>
               )}
               {(resultToast.isSortedSuccess ||
@@ -2624,7 +2617,11 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                 </button>
               )}
               {onOpenBrain &&
-                (resultToast.isSortedSuccess || resultToast.isChat || resultToast.canRetry) && (
+                (resultToast.isSortedSuccess ||
+                  resultToast.isChat ||
+                  resultToast.isRepeat ||
+                  resultToast.isError ||
+                  resultToast.canRetry) && (
                 <button
                   type="button"
                   onClick={() => {

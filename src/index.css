@@ -34,6 +34,18 @@
     user-select: text;
   }
 
+  .paper-no-select textarea {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  .paper-no-select textarea::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+    background: transparent;
+  }
+
   .paper-dragging,
   .paper-dragging *,
   .paper-dragging input:focus,

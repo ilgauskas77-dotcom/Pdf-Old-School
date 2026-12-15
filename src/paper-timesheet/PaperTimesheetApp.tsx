@@ -289,8 +289,8 @@ const CenteredPaperTextarea: React.FC<CenteredPaperTextareaProps> = ({
           }}
           onChange={(e) => onChange(e.target.value)}
           style={textStyle}
-          className={`w-full max-h-full bg-transparent resize-none overflow-y-auto focus:outline-none text-left ${
-            isFocused ? 'pointer-events-auto' : 'pointer-events-none'
+          className={`w-full max-h-full bg-transparent resize-none focus:outline-none text-left ${
+            isFocused ? 'pointer-events-auto overflow-y-auto' : 'pointer-events-none overflow-hidden'
           } ${textClassName}`}
         />
       )}

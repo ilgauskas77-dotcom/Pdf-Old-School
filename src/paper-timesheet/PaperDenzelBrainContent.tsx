@@ -2,12 +2,11 @@ import React, { useEffect, useState } from 'react';
 import {
   Brain,
   CheckCircle2,
+  Loader2,
   MessageSquareOff,
   Plus,
   Sparkles,
   Trash2,
-  Volume2,
-  VolumeX,
   Wand2,
 } from 'lucide-react';
 import {
@@ -17,17 +16,14 @@ import {
   loadDenzelChatHistory,
   loadDenzelCorrections,
   loadDenzelMemoryList,
-  loadDenzelVoiceReplyEnabled,
   loadDenzelWeeklyTemplates,
   recordDenzelCorrection,
   removeDenzelWeeklyTemplateById,
   saveDenzelCorrections,
   saveDenzelMemoryList,
-  saveDenzelVoiceReplyEnabled,
 } from './storage';
 import {
   playDenzelSpeech,
-  stopDenzelSpeech,
   unlockDenzelPlaybackAudio,
 } from './denzelVoice';
 import type { DenzelCorrection, DenzelWeeklyTemplate, PaperSheetData } from './types';
@@ -51,9 +47,6 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
     loadDenzelWeeklyTemplates()
   );
   const [chatCount, setChatCount] = useState<number>(() => loadDenzelChatHistory().length);
-  const [voiceReplyEnabled, setVoiceReplyEnabled] = useState<boolean>(() =>
-    loadDenzelVoiceReplyEnabled()
-  );
 
   const [newRule, setNewRule] = useState('');
   const [wrongInput, setWrongInput] = useState('');
@@ -61,13 +54,13 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
   const [confirmApplyTplId, setConfirmApplyTplId] = useState<string | null>(null);
   const [applyFeedback, setApplyFeedback] = useState('');
   const [voiceHint, setVoiceHint] = useState('');
+  const [isTestingVoice, setIsTestingVoice] = useState(false);
 
   const syncFromStorage = () => {
     setMemory(loadDenzelMemoryList());
     setCorrections(loadDenzelCorrections());
     setTemplates(loadDenzelWeeklyTemplates());
     setChatCount(loadDenzelChatHistory().length);
-    setVoiceReplyEnabled(loadDenzelVoiceReplyEnabled());
   };
 
   useEffect(() => {
@@ -182,57 +175,46 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
         )}
       </div>
 
-      {/* Denzel Voice Reply (TTS) Toggle */}
+      {/* Denzel Voice (Listen-only on tap) */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/40 px-3 py-2 space-y-1">
         <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0 flex items-center gap-2">
-            {voiceReplyEnabled ? (
-              <Volume2 className="w-4 h-4 text-[#162d4b] dark:text-amber-400 shrink-0" />
-            ) : (
-              <VolumeX className="w-4 h-4 text-slate-400 shrink-0" />
-            )}
-            <div className="min-w-0">
-              <div className="text-xs font-extrabold text-slate-900 dark:text-white">
-                Denzel Voice Reply (TTS)
-              </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                {voiceReplyEnabled
-                  ? 'Speaks aloud via phone voice (instant, no limit)'
-                  : 'Muted — silent toast only'}
-              </p>
+          <div className="min-w-0">
+            <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+              Denzel Voice
             </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              Plays only when you tap Listen on a reply
+            </p>
           </div>
           <button
             type="button"
+            disabled={isTestingVoice}
             onClick={() => {
-              const next = !voiceReplyEnabled;
-              setVoiceReplyEnabled(next);
-              saveDenzelVoiceReplyEnabled(next);
               setVoiceHint('');
-              if (!next) {
-                stopDenzelSpeech();
-              } else {
-                unlockDenzelPlaybackAudio({ primeSpeech: false });
-                void playDenzelSpeech("Alright bab! Denzel's on the line, proper sorted!").then(
-                  (res) => {
-                    if (!res.ok) {
-                      if (res.reason === 'unsupported') {
-                        setVoiceHint('Phone voice is not supported in this browser.');
-                      } else if (res.reason === 'tts_error') {
-                        setVoiceHint('Could not play phone voice — check device volume.');
-                      }
+              setIsTestingVoice(true);
+              unlockDenzelPlaybackAudio();
+              void playDenzelSpeech("Alright bab! Denzel's on the line, proper sorted!")
+                .then((res) => {
+                  if (!res.ok) {
+                    if (res.reason === 'quota_exceeded') {
+                      setVoiceHint('Voice hit the daily free limit — try again later.');
+                    } else if (res.reason === 'groq_terms_required') {
+                      setVoiceHint('Accept Groq Orpheus terms in console.groq.com for backup voice.');
+                    } else if (res.reason === 'missing_key') {
+                      setVoiceHint('Voice requires GEMINI_API_KEY or GROQ_API_KEY on the server.');
+                    } else if (res.reason === 'tts_error') {
+                      setVoiceHint('Could not play voice — check device volume.');
                     }
                   }
-                );
-              }
+                })
+                .finally(() => {
+                  setIsTestingVoice(false);
+                });
             }}
-            className={`min-h-[32px] px-3 rounded-lg text-[11px] font-extrabold cursor-pointer shrink-0 transition-colors ${
-              voiceReplyEnabled
-                ? 'bg-[#162d4b] text-white dark:bg-amber-500 dark:text-slate-950'
-                : 'border border-slate-300 dark:border-slate-600 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
-            }`}
+            className="min-h-[32px] px-3 rounded-lg bg-[#162d4b] hover:bg-[#1e3d66] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-70 transition-colors"
           >
-            {voiceReplyEnabled ? 'ON' : 'OFF'}
+            {isTestingVoice && <Loader2 className="w-3 h-3 animate-spin" />}
+            <span>{isTestingVoice ? 'Loading...' : 'Listen'}</span>
           </button>
         </div>
         {voiceHint && (

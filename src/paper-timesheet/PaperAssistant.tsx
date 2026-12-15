@@ -7,6 +7,7 @@ import {
   Eye,
   GraduationCap,
   Keyboard,
+  Loader2,
   MessageCircle,
   Mic,
   RefreshCw,
@@ -14,8 +15,6 @@ import {
   Send,
   Share2,
   Trash2,
-  Volume2,
-  VolumeX,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -38,7 +37,6 @@ import {
   loadDenzelCorrections,
   loadDenzelMemoryList,
   loadDenzelOfflineQueue,
-  loadDenzelVoiceReplyEnabled,
   loadDenzelWeeklyTemplates,
   loadPaperSitePresets,
   loadPaperWorkCategories,
@@ -46,7 +44,6 @@ import {
   recordDenzelCorrection,
   removeDenzelOfflineCommand,
   saveDenzelMemoryList,
-  saveDenzelVoiceReplyEnabled,
 } from './storage';
 import {
   playDenzelSpeech,
@@ -896,9 +893,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const [cooldownSeconds, setCooldownSeconds] = useState(0);
   const [resultToast, setResultToast] = useState<ResultToastState | null>(null);
   const [memory, setMemory] = useState<string[]>(() => loadDenzelMemoryList());
-  const [voiceReplyEnabled, setVoiceReplyEnabled] = useState<boolean>(() =>
-    loadDenzelVoiceReplyEnabled()
-  );
+  const [isListenLoading, setIsListenLoading] = useState(false);
   const [offlineQueue, setOfflineQueue] = useState<QueuedDenzelCommand[]>(() =>
     loadDenzelOfflineQueue()
   );
@@ -971,8 +966,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   sheetStatusRef.current = sheetStatus;
   const memoryRef = useRef(memory);
   memoryRef.current = memory;
-  const voiceReplyEnabledRef = useRef(voiceReplyEnabled);
-  voiceReplyEnabledRef.current = voiceReplyEnabled;
   const isSyncingQueueRef = useRef(false);
   const conflictPendingRef = useRef(false);
   const posRef = useRef(pos);
@@ -1156,27 +1149,37 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   };
 
   const cancelDenzelSpeech = () => {
+    setIsListenLoading(false);
     stopDenzelSpeech();
   };
 
-  const speakDenzelReply = (rawText: string, directTap = false) => {
-    if (!directTap && !voiceReplyEnabledRef.current) return;
+  const speakDenzelReply = (rawText: string) => {
     setVoiceNotice('');
-    void playDenzelSpeech(rawText).then((res) => {
-      if (!res.ok && directTap) {
-        if (res.reason === 'unsupported') {
-          setVoiceNotice('Phone voice is not supported in this browser.');
-        } else if (res.reason === 'tts_error') {
-          setVoiceNotice('Could not play phone voice — check device volume or silent mode.');
+    setIsListenLoading(true);
+    void playDenzelSpeech(rawText)
+      .then((res) => {
+        if (!res.ok) {
+          if (res.reason === 'quota_exceeded') {
+            setVoiceNotice('Voice hit the daily free limit — try again later.');
+          } else if (res.reason === 'groq_terms_required') {
+            setVoiceNotice('Accept Groq Orpheus terms in console.groq.com to enable backup voice.');
+          } else if (res.reason === 'missing_key') {
+            setVoiceNotice('Voice requires GEMINI_API_KEY or GROQ_API_KEY on the server.');
+          } else if (res.reason === 'offline') {
+            setVoiceNotice('Voice needs signal (offline right now).');
+          } else if (res.reason === 'tts_error') {
+            setVoiceNotice('Could not play voice — check device volume.');
+          }
         }
-      }
-    });
+      })
+      .finally(() => {
+        setIsListenLoading(false);
+      });
   };
 
   useEffect(() => {
     const onBrainUpdate = () => {
       setMemory(loadDenzelMemoryList());
-      setVoiceReplyEnabled(loadDenzelVoiceReplyEnabled());
       setOfflineQueue(loadDenzelOfflineQueue());
     };
     window.addEventListener(DENZEL_BRAIN_UPDATED_EVENT, onBrainUpdate);
@@ -1318,6 +1321,8 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
 
   const showToast = (nextToast: ResultToastState, autoDismissMs?: number) => {
     clearTimers();
+    setVoiceNotice('');
+    setIsListenLoading(false);
     setFixOpen(false);
     setFixSavedMsg('');
     setFixWrong(nextToast.defaultWrongHint || nextToast.transcript || '');
@@ -1351,7 +1356,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     const nextQueue = enqueueDenzelOfflineCommand(payload);
     setOfflineQueue(nextQueue);
     const msg = `No signal, bab — saved offline (#${nextQueue.length}). I'll send it straight through once signal comes back!`;
-    speakDenzelReply(msg);
     showToast({
       id: Date.now(),
       title: 'Saved offline',
@@ -1545,7 +1549,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         consecutiveFailCountRef.current = 0;
         conflictPendingRef.current = true;
         setPhaseSync('idle');
-        speakDenzelReply(replyText);
         showToast({
           id: Date.now(),
           title: 'Denzel asks',
@@ -1569,7 +1572,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           lastLockoutMessageRef.current = angryLine;
           startDrinkCooldown(10);
           hapticTap(35);
-          speakDenzelReply(angryLine);
           showToast({
             id: Date.now(),
             title: 'Denzel · Tea break warning',
@@ -1592,7 +1594,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
               ? data.reply.trim()
               : pickVariedLine(REPEAT_BANTER_POOL, lastRepeatBanterIdxRef);
 
-          speakDenzelReply(apiRepeat);
           showToast({
             id: Date.now(),
             title: 'Sorry, bab · Repeat please',
@@ -1614,7 +1615,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           typeof data.reply === 'string' && data.reply.trim()
             ? data.reply.trim()
             : "Bostin', bab! Kettle's on and I'm ready to graft!";
-        speakDenzelReply(chatReply);
         showToast({
           id: Date.now(),
           title: 'Denzel',
@@ -1632,7 +1632,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         conflictPendingRef.current = false;
         consecutiveFailCountRef.current = 0;
         setPhaseSync('sorted');
-        speakDenzelReply(replyText);
 
         if (action === 'signature') {
           setResultToast(null);
@@ -2056,7 +2055,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     if (cooldownSecondsRef.current > 0) {
       isHoldActiveRef.current = false;
       hapticTap(25);
-      speakDenzelReply(lastLockoutMessageRef.current);
       showToast({
         id: Date.now(),
         title: 'Denzel · Tea break warning',
@@ -2285,9 +2283,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     e.preventDefault();
     const clean = typeDraft.trim();
     if (!clean) return;
-    if (voiceReplyEnabledRef.current) {
-      unlockDenzelPlaybackAudio();
-    }
     setTypeDraft('');
     void sendToDenzel({ text: clean });
   };
@@ -2304,9 +2299,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const handleOrbTap = () => {
     if (orbPhase === 'idle' || orbPhase === 'sorted') {
       ensureUnlockedAudioContext();
-      if (voiceReplyEnabledRef.current) {
-        unlockDenzelPlaybackAudio();
-      }
       hapticTap(10);
       void startRecording('handsfree');
       return;
@@ -2323,9 +2315,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const handleRetryPending = () => {
     const saved = pendingRetryPayloadRef.current;
     if (!saved) return;
-    if (voiceReplyEnabledRef.current) {
-      unlockDenzelPlaybackAudio();
-    }
     void sendToDenzel(saved);
   };
 
@@ -2426,59 +2415,23 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             <div className="flex items-center gap-1 shrink-0 -mt-0.5 -mr-1">
               <button
                 type="button"
+                disabled={isListenLoading}
                 onClick={() => {
-                  if (!voiceReplyEnabled) {
-                    setVoiceReplyEnabled(true);
-                    saveDenzelVoiceReplyEnabled(true);
-                  }
-                  if (resultToast?.reply) {
-                    unlockDenzelPlaybackAudio({ primeSpeech: false });
-                    speakDenzelReply(resultToast.reply, true);
-                  }
+                  if (!resultToast?.reply) return;
+                  unlockDenzelPlaybackAudio();
+                  speakDenzelReply(resultToast.reply);
                 }}
-                title={voiceReplyEnabled ? 'Listen to Denzel' : 'Unmute and listen to Denzel'}
-                aria-label={voiceReplyEnabled ? 'Listen to Denzel' : 'Unmute and listen'}
-                className={`min-h-[28px] px-2 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                title="Listen to Denzel"
+                aria-label="Listen to Denzel"
+                className={`min-h-[28px] px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-75 ${
                   resultToast.isChat
-                    ? voiceReplyEnabled
-                      ? 'border-white/25 bg-white/10 text-white hover:bg-white/20'
-                      : 'border-white/15 bg-white/5 text-white/60 hover:bg-white/15 hover:text-white'
-                    : voiceReplyEnabled
-                      ? 'border-slate-300 dark:border-slate-600 bg-slate-100/90 dark:bg-slate-800 text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-slate-700'
-                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-200'
+                    ? 'border-white/25 bg-white/10 text-white hover:bg-white/20'
+                    : 'border-slate-300 dark:border-slate-600 bg-slate-100/90 dark:bg-slate-800 text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-slate-700'
                 }`}
               >
-                {voiceReplyEnabled ? (
-                  <>
-                    <Volume2 className="w-3.5 h-3.5 shrink-0" />
-                    <span>Listen</span>
-                  </>
-                ) : (
-                  <>
-                    <VolumeX className="w-3.5 h-3.5 shrink-0" />
-                    <span className="line-through">Listen</span>
-                  </>
-                )}
+                {isListenLoading && <Loader2 className="w-3 h-3 animate-spin shrink-0" />}
+                <span>{isListenLoading ? 'Loading...' : 'Listen'}</span>
               </button>
-              {voiceReplyEnabled && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setVoiceReplyEnabled(false);
-                    saveDenzelVoiceReplyEnabled(false);
-                    cancelDenzelSpeech();
-                  }}
-                  title="Mute Denzel voice"
-                  aria-label="Mute Denzel voice"
-                  className={`min-h-[28px] min-w-[28px] rounded-lg border inline-flex items-center justify-center cursor-pointer transition-colors ${
-                    resultToast.isChat
-                      ? 'border-white/20 bg-white/5 text-white/75 hover:bg-white/15 hover:text-white'
-                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-slate-500 hover:text-slate-800 dark:text-slate-300 dark:hover:text-white'
-                  }`}
-                >
-                  <VolumeX className="w-3.5 h-3.5" />
-                </button>
-              )}
               <button
                 type="button"
                 onClick={() => {
@@ -2878,9 +2831,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           }
           if (phaseRef.current === 'idle' || phaseRef.current === 'sorted') {
             ensureUnlockedAudioContext();
-            if (voiceReplyEnabledRef.current) {
-              unlockDenzelPlaybackAudio();
-            }
           }
           dragRef.current = {
             pointerId: e.pointerId,

@@ -31,6 +31,24 @@ function getAi(): GoogleGenAI | null {
   return cachedAi;
 }
 
+let cachedTtsAi: GoogleGenAI | null = null;
+function getTtsAi(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) return null;
+  if (!cachedTtsAi) {
+    cachedTtsAi = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return cachedTtsAi;
+}
+
 interface IncomingDayRow {
   start?: string;
   finish?: string;
@@ -1141,13 +1159,13 @@ RULES:
    - "Atsimink/remember" -> memorySave; "pamiršk/forget" -> memoryForget.
 12. TRANSCRIPT: ALWAYS populate "transcript" with a short, faithful transcription of what the user actually said in the audio (or typed in Message), so they can see what you heard and teach you if anything was misheard.
 13. ACTIONS: "check" (patikrink/missing), "share" (siųsk PDF), "preview" (peržiūrėti PDF), "signature" (parašas/signature please/open signature pad), else "none".
-14. INTENT TYPE, HUMOUR, BANTER & AGGRESSION (ALWAYS write "reply" strictly in English / Birmingham Brummie slang — NEVER write Lithuanian or Russian in "reply", even if the user spoke Lithuanian or Russian!):
-   - intentType="timesheet": Any clear timesheet/app command (times, site, work, names, W/C date, copy, clear, memory, follow-up fix, or check/share/preview/signature actions). Set understood=true and a short cheeky Brummie English reply ("Sorted, bab!").
+14. INTENT TYPE, HUMOUR, BANTER & AGGRESSION (ALWAYS write "reply" strictly in English with authentic Birmingham street slang — e.g. "Alright bab", "bostin'", "yam", "proper sorted, mush", "our kid", "safe as houses", "ta-ra" — NEVER write Lithuanian or Russian in "reply", even if the user spoke Lithuanian or Russian!):
+   - intentType="timesheet": Any clear timesheet/app command (times, site, work, names, W/C date, copy, clear, memory, follow-up fix, or check/share/preview/signature actions). Set understood=true and a short cheeky Brummie English reply ("Sorted, bab!", "Bostin', mush — all scribbled down!").
      * If the user mixes anger or swearing INSIDE a clear timesheet command (e.g. "Blyat, put Monday 7 to 7 you lazy bastard" or "Fuck off and fill Iceland Hull"), STILL execute the timesheet update accurately (NEVER put swearwords into any PDF field!), AND set isBanter=true with a sharp, funny Brummie clapback in "reply".
    - intentType="chat": Greetings, small talk, compliments ("Hello Denzel", "Cheers mate", "Labas", "Ačiū") OR pure swearing, anger, insults, and aggressive rants in English, Russian, or Lithuanian ("fuck off", "you useless twat", "bollocks", "blyat", "suka", "pizdec", "idi nahui", "pashol nahui", "kurva", "blet", "gaidys", "šūdas", "asilo snukis", "ebat", "pidaras", etc.) with NO timesheet instruction.
      * Set understood=true, dayUpdates=[], action="none".
-     * For aggression/swearing: set isBanter=true! NEVER act offended, NEVER refuse, NEVER lecture them to be polite, and NEVER mark it as "unclear". Give it right back in equal hilarious, cheeky UK Birmingham site-banter style (e.g., teasing their potty mouth being dirtier than a Friday afternoon portaloo, telling Rambo to put the lump hammer down and stick the kettle on before he blows a gasket, firing back cheeky British pub/site roasts — sharp, funny, varied every time!).
-     * For friendly greetings/chat: set isBanter=false and answer with a fresh, witty 1-2 sentence Birmingham builder joke (builders' tea, bacon cobs, spirit levels, hi-vis, rainy Brum, M6 traffic, etc. — never repeat the same joke!).
+     * For aggression/swearing: set isBanter=true! NEVER act offended, NEVER refuse, NEVER lecture them to be polite, and NEVER mark it as "unclear". Give it right back in equal hilarious, cheeky UK Birmingham street-banter style (e.g., teasing their potty mouth being dirtier than a Friday afternoon portaloo, telling Rambo to put the lump hammer down and stick the kettle on before he blows a gasket, firing back cheeky Brum pub/site roasts — sharp, funny, varied every time!).
+     * For friendly greetings/chat: set isBanter=false and answer with a fresh, witty 1-2 sentence Birmingham builder joke using Midlands slang (builders' tea, bacon cobs, spirit levels, hi-vis, rainy Brum, M6 traffic, etc. — never repeat the same joke!).
    - intentType="unclear": Speech is random gibberish ("bla bla bla"), background noise, or unrecognized non-command mumbling (NOT clear swearing/insults). Set understood=false, dayUpdates=[], action="none". Reply in English with a short, cheeky, humorous Brummie "Sorry, bab..." line asking them to repeat (e.g. joking about sawdust in your ears, noisy Makita drills, or the gaffer mumbling before his tea).
 15. SITE EXPENSES, TRAVEL, PARKING & MATERIALS (expenseUpdates / clearExpenses):
    - Keep day row "lodge" STRICTLY for £50 overnight lodge!
@@ -1414,6 +1432,62 @@ RULES:
       }
       const { status, message } = extractErrorDetails(err);
       res.status(status).json({ error: message });
+    }
+  });
+
+  app.post('/api/assistant/tts', async (req, res) => {
+    const ttsAi = getTtsAi();
+    const rawText = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 280) : '';
+    if (!rawText) {
+      res.status(400).json({ error: 'Text is required.' });
+      return;
+    }
+    if (!ttsAi) {
+      res.json({ audioBase64: null, fallback: true });
+      return;
+    }
+
+    try {
+      const response = await ttsAi.models.generateContent({
+        model: 'gemini-3.8-flash-lite-tts',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: rawText,
+                speechMetadata: {
+                  style:
+                    'Male working-class Birmingham Brummie construction worker with authentic Midlands street-slang accent, warm gravelly baritone, cheeky and energetic',
+                },
+              },
+            ],
+          },
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: 'Fenrir' },
+            },
+          },
+        },
+      });
+
+      const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      if (!base64Audio) {
+        res.json({ audioBase64: null, fallback: true });
+        return;
+      }
+
+      res.json({
+        audioBase64: base64Audio,
+        mimeType: 'audio/wav',
+        fallback: false,
+      });
+    } catch (err) {
+      console.warn('TTS fallback:', err instanceof Error ? err.message : err);
+      res.json({ audioBase64: null, fallback: true });
     }
   });
 

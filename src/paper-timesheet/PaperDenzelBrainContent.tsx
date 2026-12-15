@@ -25,6 +25,11 @@ import {
   saveDenzelMemoryList,
   saveDenzelVoiceReplyEnabled,
 } from './storage';
+import {
+  playDenzelSpeech,
+  stopDenzelSpeech,
+  unlockDenzelPlaybackAudio,
+} from './denzelVoice';
 import type { DenzelCorrection, DenzelWeeklyTemplate, PaperSheetData } from './types';
 
 interface PaperDenzelBrainContentProps {
@@ -189,7 +194,7 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
               Denzel Voice Reply (TTS)
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-              {voiceReplyEnabled ? 'Speaks replies aloud in UK voice' : 'Muted — silent toast only'}
+              {voiceReplyEnabled ? 'Speaks aloud in male Brummie voice' : 'Muted — silent toast only'}
             </p>
           </div>
         </div>
@@ -199,12 +204,13 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
             const next = !voiceReplyEnabled;
             setVoiceReplyEnabled(next);
             saveDenzelVoiceReplyEnabled(next);
-            if (!next && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-              try {
-                window.speechSynthesis.cancel();
-              } catch {
-                // ignore
-              }
+            if (!next) {
+              stopDenzelSpeech();
+            } else {
+              unlockDenzelPlaybackAudio();
+              void playDenzelSpeech("Alright bab! Denzel's on the line, proper sorted!", {
+                directTap: true,
+              });
             }
           }}
           className={`min-h-[32px] px-3 rounded-lg text-[11px] font-extrabold cursor-pointer shrink-0 transition-colors ${

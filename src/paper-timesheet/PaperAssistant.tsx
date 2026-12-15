@@ -48,6 +48,12 @@ import {
   saveDenzelMemoryList,
   saveDenzelVoiceReplyEnabled,
 } from './storage';
+import {
+  playDenzelSpeech,
+  setIosAudioSessionType,
+  stopDenzelSpeech,
+  unlockDenzelPlaybackAudio,
+} from './denzelVoice';
 import type {
   DenzelWeeklyTemplate,
   PaperDayRow,
@@ -1035,6 +1041,17 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       mediaStreamRef.current = null;
     }
     mediaRecorderRef.current = null;
+    // Release mic PlayAndRecord AudioContext hold so iOS plays TTS cleanly out of main speaker
+    if (audioCtxRef.current && audioCtxRef.current.state === 'running') {
+      try {
+        void audioCtxRef.current.suspend().catch(() => {
+          // ignore
+        });
+      } catch {
+        // ignore
+      }
+    }
+    setIosAudioSessionType('playback');
   };
 
   const clearTimers = () => {
@@ -1079,39 +1096,12 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   };
 
   const cancelDenzelSpeech = () => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    try {
-      window.speechSynthesis.cancel();
-    } catch {
-      // ignore unsupported TTS cancellation
-    }
+    stopDenzelSpeech();
   };
 
-  const speakDenzelReply = (rawText: string) => {
-    if (!voiceReplyEnabledRef.current) return;
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    const clean = rawText
-      .replace(/[*_`~]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 260);
-    if (!clean) return;
-    try {
-      window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(clean);
-      const voices = window.speechSynthesis.getVoices();
-      const ukVoice =
-        voices.find((v) => /^en[-_]GB/i.test(v.lang) && /male|ryan|daniel|george|oliver/i.test(v.name)) ||
-        voices.find((v) => /^en[-_]GB/i.test(v.lang)) ||
-        voices.find((v) => /^en/i.test(v.lang));
-      if (ukVoice) utter.voice = ukVoice;
-      utter.lang = ukVoice?.lang || 'en-GB';
-      utter.rate = 1.04;
-      utter.pitch = 0.96;
-      window.speechSynthesis.speak(utter);
-    } catch {
-      // ignore unsupported browser TTS
-    }
+  const speakDenzelReply = (rawText: string, directTap = false) => {
+    if (!directTap && !voiceReplyEnabledRef.current) return;
+    void playDenzelSpeech(rawText, { directTap });
   };
 
   useEffect(() => {
@@ -2021,7 +2011,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       showToast({
         id: Date.now(),
         title: 'Mic not supported',
-        reply: 'This browser does not support voice recording. Use Reply below to type instead.',
+        reply: 'This browser does not support voice recording. Use Type msg below to write instead.',
         changes: [],
         conflicts: [],
         conflictStatus: 'kept',
@@ -2034,6 +2024,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     }
 
     const unlockedCtx = ensureUnlockedAudioContext();
+    setIosAudioSessionType('play-and-record');
     startingRecordingRef.current = true;
     try {
       let stream: MediaStream;
@@ -2225,6 +2216,9 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     e.preventDefault();
     const clean = typeDraft.trim();
     if (!clean) return;
+    if (voiceReplyEnabledRef.current) {
+      unlockDenzelPlaybackAudio();
+    }
     setTypeDraft('');
     void sendToDenzel({ text: clean });
   };
@@ -2241,6 +2235,9 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const handleOrbTap = () => {
     if (orbPhase === 'idle' || orbPhase === 'sorted') {
       ensureUnlockedAudioContext();
+      if (voiceReplyEnabledRef.current) {
+        unlockDenzelPlaybackAudio();
+      }
       hapticTap(10);
       void startRecording('handsfree');
       return;
@@ -2257,6 +2254,9 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const handleRetryPending = () => {
     const saved = pendingRetryPayloadRef.current;
     if (!saved) return;
+    if (voiceReplyEnabledRef.current) {
+      unlockDenzelPlaybackAudio();
+    }
     void sendToDenzel(saved);
   };
 
@@ -2364,7 +2364,8 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                   if (!next) {
                     cancelDenzelSpeech();
                   } else if (resultToast?.reply) {
-                    speakDenzelReply(resultToast.reply);
+                    unlockDenzelPlaybackAudio();
+                    speakDenzelReply(resultToast.reply, true);
                   }
                 }}
                 title={voiceReplyEnabled ? 'Mute Denzel voice' : 'Unmute Denzel voice'}
@@ -2534,13 +2535,15 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             </p>
           )}
 
-          {/* Quick Retry, Undo, Reply, Fix & Learn, Brain & Action Row */}
+          {/* Quick Retry, Undo, Listen, Type msg, Fix & Learn, Brain & Action Row */}
           {(resultToast.canRetry ||
             resultToast.canUndo ||
             resultToast.action !== 'none' ||
             resultToast.isSortedSuccess ||
             resultToast.isChat ||
-            resultToast.isRepeat) && (
+            resultToast.isRepeat ||
+            resultToast.isError ||
+            Boolean(resultToast.reply)) && (
             <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
               {resultToast.canRetry && (
                 <button
@@ -2566,7 +2569,27 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                   <span>Undo</span>
                 </button>
               )}
-              {(resultToast.isSortedSuccess || resultToast.isChat || resultToast.isRepeat) && (
+              {resultToast.reply && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    unlockDenzelPlaybackAudio();
+                    speakDenzelReply(resultToast.reply, true);
+                  }}
+                  className={`min-h-[32px] px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer ${
+                    resultToast.isChat
+                      ? 'border-white/25 bg-white/10 text-white hover:bg-white/20'
+                      : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <Volume2 className="w-3 h-3" />
+                  <span>Listen</span>
+                </button>
+              )}
+              {(resultToast.isSortedSuccess ||
+                resultToast.isChat ||
+                resultToast.isRepeat ||
+                resultToast.isError) && (
                 <button
                   type="button"
                   onClick={openQuietTypePrompt}
@@ -2577,7 +2600,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                   }`}
                 >
                   <Keyboard className="w-3 h-3" />
-                  <span>Reply</span>
+                  <span>Type msg</span>
                 </button>
               )}
               {(resultToast.isSortedSuccess || resultToast.transcript) && !fixOpen && (
@@ -2680,8 +2703,8 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             type="text"
             value={typeDraft}
             onChange={(e) => setTypeDraft(e.target.value)}
-            placeholder="Tell Denzel (e.g. Mon-Thu 7-7 Tesco, or Remember...)"
-            aria-label="Type command for Denzel"
+            placeholder="Write message to Denzel (e.g. Mon-Thu 7-7 Tesco)..."
+            aria-label="Write message to Denzel"
             autoFocus
             className="flex-1 min-w-0 min-h-[38px] px-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#162d4b] dark:focus:ring-amber-400"
           />
@@ -2764,6 +2787,9 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           }
           if (phaseRef.current === 'idle' || phaseRef.current === 'sorted') {
             ensureUnlockedAudioContext();
+            if (voiceReplyEnabledRef.current) {
+              unlockDenzelPlaybackAudio();
+            }
           }
           dragRef.current = {
             pointerId: e.pointerId,

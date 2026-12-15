@@ -16,6 +16,7 @@ interface IncomingDayRow {
   location?: string;
   amWork?: string;
   pmWork?: string;
+  offLabel?: string;
 }
 
 interface GeminiPart {
@@ -84,6 +85,7 @@ function formatCompactSheetSummary(label: string, sheetRaw: unknown): string {
     const r = (rawDays[idx] && typeof rawDays[idx] === 'object'
       ? rawDays[idx]
       : {}) as IncomingDayRow;
+    const offLbl = sanitizeShortString(r.offLabel, 24);
     const parts: string[] = [];
     const s = sanitizeShortString(r.start, 16);
     const f = sanitizeShortString(r.finish, 16);
@@ -95,6 +97,9 @@ function formatCompactSheetSummary(label: string, sheetRaw: unknown): string {
     const siteVal = sanitizeShortString(r.location, 180).replace(/\r?\n+/g, ' \\n ');
     const amVal = sanitizeShortString(r.amWork, 350);
     const pmVal = sanitizeShortString(r.pmWork, 350);
+    if (offLbl && !s && !f && !hrs && !amVal && !pmVal) {
+      return `  ${idx}(${dayName}): [${offLbl}]`;
+    }
     parts.push(`site=${siteVal ? `"${siteVal}"` : '(blank)'}`);
     parts.push(`AM=${amVal ? `"${amVal}"` : '(blank)'}`);
     parts.push(`PM=${pmVal ? `"${pmVal}"` : '(blank)'}`);
@@ -236,12 +241,32 @@ function normalizeDayUpdates(
         return null;
       }
       nextItem.dayIndex = intIdx;
+      if (typeof nextItem.offType === 'string') {
+        const ot = nextItem.offType.trim().toLowerCase();
+        if (ot === 'day' || ot === 'weekend') {
+          nextItem.offType = ot;
+        } else {
+          delete nextItem.offType;
+        }
+      }
       if (typeof nextItem.location === 'string' && nextItem.location.trim()) {
         nextItem.location = normalizeSiteLocation(nextItem.location);
       }
       return nextItem;
     })
     .filter((u): u is Record<string, unknown> => u !== null);
+
+  const weekendOffRequested = Boolean(
+    commandText &&
+      /\b(?:weekend\s+off|savaitgal\w*\s+laisv\w*|savaitgal\w*\s+nedirb\w*|sat(?:urday)?\s*(?:and|&|ir)\s*sun(?:day)?\s*(?:off|laisv\w*))\b/i.test(
+        commandText
+      )
+  );
+  const explicitWeekendOffItems = normalized.filter(
+    (item) =>
+      (item.dayIndex === 5 || item.dayIndex === 6) &&
+      (item.offType === 'weekend' || item.offType === 'day')
+  );
 
   const tpl =
     typeof rawWeekTemplate === 'string' ? rawWeekTemplate.trim().toLowerCase() : 'none';
@@ -253,7 +278,7 @@ function normalizeDayUpdates(
       if (idx >= 0 && idx <= 4) byIdx.set(idx, item);
     }
     const anyOverwrite = normalized.some((item) => Boolean(item.overwriteConfirmed));
-    return [0, 1, 2, 3, 4].map((idx) => {
+    const weekdays = [0, 1, 2, 3, 4].map((idx) => {
       const existing = byIdx.get(idx) ?? {};
       const isFri = idx === 4;
       return {
@@ -266,6 +291,14 @@ function normalizeDayUpdates(
         ...(anyOverwrite ? { overwriteConfirmed: true } : {}),
       };
     });
+    if (weekendOffRequested || explicitWeekendOffItems.length > 0) {
+      return [
+        ...weekdays,
+        { dayIndex: 5, offType: 'weekend', ...(anyOverwrite ? { overwriteConfirmed: true } : {}) },
+        { dayIndex: 6, offType: 'weekend', ...(anyOverwrite ? { overwriteConfirmed: true } : {}) },
+      ];
+    }
+    return weekdays;
   }
 
   if (tpl === 'long') {
@@ -330,7 +363,8 @@ function normalizeDayUpdates(
     });
     return withLodge.filter((item) => {
       const idx = Math.trunc(Number(item.dayIndex));
-      return idx !== 5 && idx !== 6;
+      if (idx !== 5 && idx !== 6) return true;
+      return item.offType === 'weekend' || item.offType === 'day';
     });
   }
 
@@ -352,13 +386,36 @@ function normalizeDayUpdates(
           sanitizeShortString(item.amWork, 350) ||
           sanitizeShortString(item.pmWork, 350) ||
           item.clearDay ||
-          item.clearJobs
+          item.clearJobs ||
+          item.offType === 'day' ||
+          item.offType === 'weekend'
       );
       if (incomingHasTimeOrWork || hasRowActivity(existingRow)) {
         return true;
       }
       return false;
     });
+  }
+
+  if (
+    weekendOffRequested ||
+    normalized.some((item) => item.offType === 'weekend')
+  ) {
+    const anyOverwrite = normalized.some((item) => Boolean(item.overwriteConfirmed));
+    const has5 = normalized.some((item) => item.dayIndex === 5);
+    const has6 = normalized.some((item) => item.dayIndex === 6);
+    const out = normalized.map((item) =>
+      item.dayIndex === 5 || item.dayIndex === 6
+        ? { ...item, offType: 'weekend' }
+        : item
+    );
+    if (!has5) {
+      out.push({ dayIndex: 5, offType: 'weekend', ...(anyOverwrite ? { overwriteConfirmed: true } : {}) });
+    }
+    if (!has6) {
+      out.push({ dayIndex: 6, offType: 'weekend', ...(anyOverwrite ? { overwriteConfirmed: true } : {}) });
+    }
+    return out;
   }
 
   const explicitWeekday = detectExplicitSingleWeekday(commandText);
@@ -671,7 +728,7 @@ async function transcribeWithGroq(
   form.append('temperature', '0');
   form.append(
     'prompt',
-    'GranSheet timesheet voice command in Lithuanian and English: Spar, Iceland, Cognita, Hull, Leeds, York, Birmingham, Manchester, job number 5620, foreman, gaffer, gafė, boss, employee, week commencing, last week, last Monday, standard week, long week, lodge 50, AM, PM, signature please, check, preview, share, važiuoju į darbą, važiavimas į darbą, važiuoju namo, travelling to work, travelling home, travelled between sites, Monday AM, Friday PM.'
+    'GranSheet timesheet voice command in Lithuanian and English: Spar, Iceland, Cognita, Hull, Leeds, York, Birmingham, Manchester, job number 5620, foreman, gaffer, gafė, boss, employee, week commencing, last week, last Monday, standard week, long week, lodge 50, AM, PM, signature please, check, preview, share, day off, weekend off, laisva diena, savaitgalis laisvas, važiuoju į darbą, važiavimas į darbą, važiuoju namo, travelling to work, travelling home, travelled between sites, Monday AM, Friday PM.'
   );
 
   const resp = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
@@ -763,6 +820,7 @@ OUTPUT STRICT VALID JSON OBJECT ONLY (no markdown, no explanation) with these ke
       "pmWork": string,
       "clearDay": boolean,
       "clearJobs": boolean,
+      "offType": "none" | "day" | "weekend",
       "overwriteConfirmed": boolean
     }
   ],
@@ -1129,7 +1187,11 @@ RULES:
 15. SITE EXPENSES, TRAVEL HOURS, PARKING & MATERIALS (expenseUpdates / clearExpenses):
    - Keep day row "lodge" STRICTLY for £50 overnight lodge!
    - Do NOT emit expenseUpdates for regular work-box travel descriptions ("Travelling to work.", "Travelling home.", "Travelled between sites."). ONLY emit expenseUpdates when the user explicitly states paid extra travel hours or £ expense amounts ("parking 12 pounds", "už parkavimą 15 svarų", "materials 24 pounds screws B&Q", "medžiagos 30 svarų", "fuel 40 pounds", "kuras 40 svarų", "2 hours travel", "kelionė 1.5 valandos", "receipt 18.50"): emit clean entries in expenseUpdates=[{category, dayIndex?, description, amount, hours?}] (category: "parking" | "materials" | "travel" | "other", amount in GBP numbers e.g. 12, hours in numbers e.g. 2).
-   - "Clear expenses" / "išvalyk išlaidas" -> set clearExpenses=true.`;
+   - "Clear expenses" / "išvalyk išlaidas" -> set clearExpenses=true.
+16. DAY OFF / WEEKEND OFF WATERMARK (dayUpdates[].offType):
+   - When the user says any weekday/day is off ("Wednesday day off", "Friday off", "trečiadienis laisva diena", "trečiadienį nedirbau", "Monday off"): emit dayUpdates=[{ dayIndex, offType: "day" }] (OMIT start/finish/lodge/hours/location/amWork/pmWork so the app stamps a crisp "DAY OFF" watermark on that row).
+   - When the user says the weekend is off ("weekend off", "savaitgalis laisvas", "savaitgalį nedirbau", "Saturday and Sunday off"): emit BOTH dayIndex=5 and dayIndex=6 with offType="weekend" so the app stamps a "WEEKEND OFF" watermark across Saturday & Sunday.
+   - If the user says "standard week, weekend off", emit weekTemplate="standard" (0..4) AND dayIndex=5 offType="weekend", dayIndex=6 offType="weekend".`;
 
     const parseSchema = {
       type: 'OBJECT',
@@ -1177,6 +1239,7 @@ RULES:
               pmWork: { type: 'STRING' },
               clearDay: { type: 'BOOLEAN' },
               clearJobs: { type: 'BOOLEAN' },
+              offType: { type: 'STRING' },
               overwriteConfirmed: { type: 'BOOLEAN' },
             },
             propertyOrdering: [
@@ -1190,6 +1253,7 @@ RULES:
               'pmWork',
               'clearDay',
               'clearJobs',
+              'offType',
               'overwriteConfirmed',
             ],
             required: ['dayIndex'],

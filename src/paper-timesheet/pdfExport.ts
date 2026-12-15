@@ -1,4 +1,4 @@
-import { PDFDocument, type PDFFont, rgb } from 'pdf-lib';
+import { PDFDocument, type PDFFont, degrees, rgb } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -254,6 +254,41 @@ export async function createPaperSheetPdf(sheet: PaperSheetData): Promise<{
       }`;
       put(values[j] || '', x, top - 14, width, layout.rowHeight - 16, 8.5, regular, fieldName);
     }
+  }
+
+  const drawRowWatermark = (label: string, centerX: number, centerY: number, fontSize: number) => {
+    const angleDeg = -4;
+    const rad = (angleDeg * Math.PI) / 180;
+    const tw = bold.widthOfTextAtSize(label, fontSize);
+    const th = fontSize * 0.72;
+    const x = centerX - (tw / 2) * Math.cos(rad) + (th / 2) * Math.sin(rad);
+    const y = centerY - (tw / 2) * Math.sin(rad) - (th / 2) * Math.cos(rad);
+    page.drawText(label, {
+      x,
+      y,
+      size: fontSize,
+      font: bold,
+      color: rgb(0.32, 0.37, 0.45),
+      opacity: 0.26,
+      rotate: degrees(angleDeg),
+    });
+  };
+
+  const bothWeekendOff = Boolean(sheet.days[5]?.offLabel && sheet.days[6]?.offLabel);
+  const wmCenterX = (layout.columns[1] + layout.columns[8]) / 2;
+  for (let i = 0; i < 7; i++) {
+    const row = sheet.days[i];
+    if (!row?.offLabel) continue;
+    if (bothWeekendOff && i === 6) continue;
+    if (bothWeekendOff && i === 5) {
+      const topSat = layout.rowTop - 5 * layout.rowHeight;
+      const bottomSun = layout.rowTop - 7 * layout.rowHeight;
+      drawRowWatermark('W E E K E N D   O F F', wmCenterX, (topSat + bottomSun) / 2, 26);
+      continue;
+    }
+    const rowTop = layout.rowTop - i * layout.rowHeight;
+    const labelText = row.offLabel === 'WEEKEND OFF' ? 'W E E K E N D   O F F' : 'D A Y   O F F';
+    drawRowWatermark(labelText, wmCenterX, rowTop - layout.rowHeight / 2, 20);
   }
 
   const { autoLodge, autoHours } = computePaperAppTotals(sheet);

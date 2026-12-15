@@ -111,6 +111,7 @@ const DAY_FIELD_LABELS: Record<keyof PaperDayRow, string> = {
   location: 'Job No & Site',
   amWork: 'Morning work',
   pmWork: 'Afternoon work',
+  offLabel: 'Status',
 };
 
 function isWorkField(field: keyof PaperDayRow): boolean {
@@ -904,9 +905,14 @@ export const PaperTimesheetApp: React.FC = () => {
   };
 
   const updateDayField = (dayIndex: number, field: keyof PaperDayRow, value: string) => {
-    const days = sheetRef.current.days.map((row, i) =>
-      i === dayIndex ? { ...row, [field]: value } : row
-    );
+    const days = sheetRef.current.days.map((row, i) => {
+      if (i !== dayIndex) return row;
+      const nextRow: PaperDayRow = { ...row, [field]: value };
+      if (value.trim()) {
+        delete nextRow.offLabel;
+      }
+      return nextRow;
+    });
     commitTypingChange({ ...sheetRef.current, days });
   };
 
@@ -917,7 +923,11 @@ export const PaperTimesheetApp: React.FC = () => {
       const nextStart = field === 'start' ? val : row.start;
       const nextFinish = field === 'finish' ? val : row.finish;
       const nextHours = calculatePaperDayHours(nextStart, nextFinish);
-      return { ...row, [field]: val, hours: nextHours };
+      const nextRow: PaperDayRow = { ...row, [field]: val, hours: nextHours };
+      if (val.trim()) {
+        delete nextRow.offLabel;
+      }
+      return nextRow;
     });
     commitTypingChange({ ...sheetRef.current, days });
   };
@@ -955,7 +965,11 @@ export const PaperTimesheetApp: React.FC = () => {
         const nextStart = field === 'start' ? value : r.start;
         const nextFinish = field === 'finish' ? value : r.finish;
         const nextHours = calculatePaperDayHours(nextStart, nextFinish);
-        return { ...r, [field]: value, hours: nextHours };
+        const nextRow: PaperDayRow = { ...r, [field]: value, hours: nextHours };
+        if (value.trim()) {
+          delete nextRow.offLabel;
+        }
+        return nextRow;
       });
       commitSheetWithHistory({ ...current, totalHours: '', days });
     },
@@ -1238,7 +1252,10 @@ export const PaperTimesheetApp: React.FC = () => {
       const currentSheet = sheetRef.current;
       const days = currentSheet.days.map((row) => ({ ...row }));
       if (Number.isInteger(sourceDayIdx) && sourceDayIdx >= 0 && sourceDayIdx <= 6) {
-        days[sourceDayIdx][active.sourceField] = copyValue;
+        if (active.sourceField !== 'offLabel') {
+          (days[sourceDayIdx] as unknown as Record<string, unknown>)[active.sourceField] = copyValue;
+          if (copyValue.trim()) delete days[sourceDayIdx].offLabel;
+        }
         if (
           (active.sourceField === 'start' || active.sourceField === 'finish') &&
           timeToMinutes(days[sourceDayIdx].start) !== null &&
@@ -1256,7 +1273,10 @@ export const PaperTimesheetApp: React.FC = () => {
         const idx = Number(dayStr);
         const targetField = fieldRaw as keyof PaperDayRow;
         if (!Number.isInteger(idx) || idx < 0 || idx > 6) continue;
-        days[idx][targetField] = copyValue;
+        if (targetField !== 'offLabel') {
+          (days[idx] as unknown as Record<string, unknown>)[targetField] = copyValue;
+          if (copyValue.trim()) delete days[idx].offLabel;
+        }
         if (
           (targetField === 'start' || targetField === 'finish') &&
           timeToMinutes(days[idx].start) !== null &&
@@ -2208,9 +2228,60 @@ export const PaperTimesheetApp: React.FC = () => {
                 const pmState = cellHighlight('pmWork');
 
                 const rowMissing = isCellHighlightedMissing(`row:${i}`);
+                const bothWeekendOff = Boolean(
+                  sheet.days[5]?.offLabel && sheet.days[6]?.offLabel
+                );
+                const showMergedWeekendWm = bothWeekendOff && i === 5;
+                const showSingleRowWm = Boolean(row.offLabel) && !(bothWeekendOff && (i === 5 || i === 6));
 
                 return (
                   <React.Fragment key={dayName}>
+                    {/* Merged Sat-Sun WEEKEND OFF Watermark */}
+                    {showMergedWeekendWm && (
+                      <div
+                        style={{
+                          left: pctX(COLS[1]),
+                          top: topCss,
+                          width: pctW(COLS[8] - COLS[1]),
+                          height: pctH(ROW_HEIGHT * 2 - 1),
+                        }}
+                        className="pointer-events-none select-none absolute z-[4] flex items-center justify-center overflow-hidden"
+                      >
+                        <span
+                          style={{
+                            fontSize: `${Math.max(12, Math.round(baseFontPx * 2.55))}px`,
+                            letterSpacing: '0.2em',
+                          }}
+                          className="font-black uppercase text-slate-600/25 border-2 border-slate-500/25 px-3 py-0.5 rounded-md -rotate-[4deg] whitespace-nowrap"
+                        >
+                          WEEKEND OFF
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Single-Day DAY OFF / WEEKEND OFF Watermark */}
+                    {showSingleRowWm && (
+                      <div
+                        style={{
+                          left: pctX(COLS[1]),
+                          top: topCss,
+                          width: pctW(COLS[8] - COLS[1]),
+                          height: heightCss,
+                        }}
+                        className="pointer-events-none select-none absolute z-[4] flex items-center justify-center overflow-hidden"
+                      >
+                        <span
+                          style={{
+                            fontSize: `${Math.max(9.5, Math.round(baseFontPx * 1.9))}px`,
+                            letterSpacing: '0.2em',
+                          }}
+                          className="font-black uppercase text-slate-600/25 border-[1.5px] border-slate-500/25 px-2.5 py-0.5 rounded -rotate-[3deg] whitespace-nowrap"
+                        >
+                          {row.offLabel}
+                        </span>
+                      </div>
+                    )}
+
                     {/* Empty Weekday Row Highlight */}
                     {rowMissing && (
                       <div

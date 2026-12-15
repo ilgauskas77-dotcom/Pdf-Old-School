@@ -82,7 +82,9 @@ export const PaperCardView: React.FC<PaperCardViewProps> = ({
       const nextStart = field === 'start' ? value : r.start;
       const nextFinish = field === 'finish' ? value : r.finish;
       const nextHours = calculatePaperDayHours(nextStart, nextFinish);
-      return { ...r, [field]: value, hours: nextHours };
+      const nextRow: PaperDayRow = { ...r, [field]: value, hours: nextHours };
+      if (value.trim()) delete nextRow.offLabel;
+      return nextRow;
     });
     const next = { ...sheet, totalHours: '', days };
     if (immediateCommit) {
@@ -93,7 +95,12 @@ export const PaperCardView: React.FC<PaperCardViewProps> = ({
   };
 
   const setDayLodge = (value: string, immediateCommit = false) => {
-    const days = sheet.days.map((r, i) => (i === selectedDay ? { ...r, lodge: value } : r));
+    const days = sheet.days.map((r, i) => {
+      if (i !== selectedDay) return r;
+      const nextRow: PaperDayRow = { ...r, lodge: value };
+      if (value.trim()) delete nextRow.offLabel;
+      return nextRow;
+    });
     const next = { ...sheet, totalLodge: '', days };
     if (immediateCommit) {
       onCommitSheet(next);
@@ -107,7 +114,12 @@ export const PaperCardView: React.FC<PaperCardViewProps> = ({
     value: string,
     immediateCommit = false
   ) => {
-    const days = sheet.days.map((r, i) => (i === selectedDay ? { ...r, [field]: value } : r));
+    const days = sheet.days.map((r, i) => {
+      if (i !== selectedDay) return r;
+      const nextRow: PaperDayRow = { ...r, [field]: value };
+      if (value.trim()) delete nextRow.offLabel;
+      return nextRow;
+    });
     const next = { ...sheet, days };
     if (immediateCommit) {
       onCommitSheet(next);
@@ -182,7 +194,30 @@ export const PaperCardView: React.FC<PaperCardViewProps> = ({
     onCommitSheet(next);
   };
 
+  const handleToggleDayOff = () => {
+    const next = clonePaperSheet(sheet);
+    if (selectedDay >= 5) {
+      const bothWeekendOff = Boolean(next.days[5]?.offLabel && next.days[6]?.offLabel);
+      if (bothWeekendOff) {
+        next.days[5] = blankPaperRow();
+        next.days[6] = blankPaperRow();
+      } else {
+        next.days[5] = { ...blankPaperRow(), offLabel: 'WEEKEND OFF' };
+        next.days[6] = { ...blankPaperRow(), offLabel: 'WEEKEND OFF' };
+      }
+      showQuickCopyNote(bothWeekendOff ? 'Cleared weekend off' : 'Weekend marked OFF');
+    } else {
+      const isOff = Boolean(next.days[selectedDay]?.offLabel);
+      next.days[selectedDay] = isOff ? blankPaperRow() : { ...blankPaperRow(), offLabel: 'DAY OFF' };
+      showQuickCopyNote(isOff ? `Cleared ${PAPER_SHORT_DAYS[selectedDay]}` : `${PAPER_SHORT_DAYS[selectedDay]} marked DAY OFF`);
+    }
+    next.totalHours = '';
+    next.totalLodge = '';
+    onCommitSheet(next);
+  };
+
   const dayStatus = (d: PaperDayRow, idx: number) => {
+    if (d.offLabel) return 'complete';
     const hasAny = Boolean(
       d.start.trim() ||
         d.finish.trim() ||
@@ -307,7 +342,7 @@ export const PaperCardView: React.FC<PaperCardViewProps> = ({
                     active ? 'opacity-90' : 'text-slate-500 dark:text-slate-400'
                   }`}
                 >
-                  {d.hours.trim() || '—'}
+                  {d.offLabel ? 'OFF' : d.hours.trim() || '—'}
                 </span>
                 <span
                   className={`w-1.5 h-1.5 rounded-full mt-0.5 ${
@@ -370,6 +405,17 @@ export const PaperCardView: React.FC<PaperCardViewProps> = ({
               </button>
               <button
                 type="button"
+                onClick={handleToggleDayOff}
+                className={`min-h-[32px] px-2 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer ${
+                  row.offLabel
+                    ? 'border-[#162d4b] bg-[#162d4b] text-white dark:border-amber-500 dark:bg-amber-500 dark:text-slate-950'
+                    : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                <span>{selectedDay >= 5 ? 'Weekend off' : 'Day off'}</span>
+              </button>
+              <button
+                type="button"
                 onClick={handleClearDay}
                 aria-label={`Clear ${dayName}`}
                 className="min-h-[32px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 inline-flex items-center gap-1 cursor-pointer"
@@ -379,6 +425,17 @@ export const PaperCardView: React.FC<PaperCardViewProps> = ({
               </button>
             </div>
           </div>
+
+          {row.offLabel && (
+            <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 py-2.5 px-3 flex items-center justify-between gap-2">
+              <span className="text-xs font-black uppercase tracking-[0.2em] text-slate-500 dark:text-slate-300">
+                {row.offLabel}
+              </span>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Watermark added to PDF
+              </span>
+            </div>
+          )}
 
           {multiCopyOpen && (
             <div className="rounded-xl border border-sky-200 dark:border-sky-900/70 bg-sky-50/60 dark:bg-sky-950/25 p-2.5 space-y-2">

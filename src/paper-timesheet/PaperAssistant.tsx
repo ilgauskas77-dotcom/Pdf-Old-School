@@ -200,6 +200,7 @@ interface AssistantDayUpdate {
   pmWork?: string;
   clearDay?: boolean;
   clearJobs?: boolean;
+  offType?: 'none' | 'day' | 'weekend';
   overwriteConfirmed?: boolean;
 }
 
@@ -308,6 +309,7 @@ const DAY_FIELD_SHORT_LABELS: Record<keyof PaperDayRow, string> = {
   location: 'Site',
   amWork: 'AM work',
   pmWork: 'PM work',
+  offLabel: 'Status',
 };
 
 function hapticTap(pattern: number | number[] = 12): void {
@@ -491,6 +493,48 @@ function planAssistantUpdates(
       continue;
     }
 
+    if (upd.offType === 'day' || upd.offType === 'weekend') {
+      const targetOffLabel: PaperDayRow['offLabel'] =
+        upd.offType === 'weekend' ? 'WEEKEND OFF' : 'DAY OFF';
+      const allowOverwrite = Boolean(upd.overwriteConfirmed);
+      const existingSummary = [
+        existingRow.start.trim() && existingRow.finish.trim()
+          ? `${existingRow.start.trim()}–${existingRow.finish.trim()}`
+          : existingRow.hours.trim(),
+        existingRow.location.trim().replace(/\r?\n+/g, ' '),
+        existingRow.amWork.trim(),
+      ]
+        .filter(Boolean)
+        .join(' · ');
+
+      if (existingRow.offLabel === targetOffLabel && !existingSummary) {
+        continue;
+      }
+
+      if (existingSummary && !allowOverwrite) {
+        conflicts.push({
+          dayIndex: idx,
+          dayLabel,
+          field: 'offLabel',
+          fieldLabel: 'Status',
+          oldValue: existingSummary,
+          newValue: targetOffLabel,
+        });
+        continue;
+      }
+
+      next.days[idx] = { ...blankPaperRow(), offLabel: targetOffLabel };
+      touchedHoursOrLodge = true;
+      aiPatches.push({
+        dayIndex: idx,
+        field: 'offLabel',
+        value: targetOffLabel,
+        fieldLabel: 'Status',
+      });
+      changes.push(`${dayLabel}: ${targetOffLabel} watermark`);
+      continue;
+    }
+
     if (upd.clearJobs) {
       next.days[idx] = {
         ...existingRow,
@@ -510,7 +554,7 @@ function planAssistantUpdates(
       incomingVal: string,
       displayLabel?: string
     ): boolean => {
-      const existingVal = row[field].trim();
+      const existingVal = String(row[field] ?? '').trim();
       if (!incomingVal) return false;
       if (existingVal.toLowerCase() === incomingVal.toLowerCase()) return false;
 
@@ -526,7 +570,8 @@ function planAssistantUpdates(
         return false;
       }
 
-      row[field] = incomingVal;
+      (row as unknown as Record<string, unknown>)[field] = incomingVal;
+      delete row.offLabel;
       aiPatches.push({
         dayIndex: idx,
         field,
@@ -705,7 +750,21 @@ function applyConflictPatchesToSheet(
   for (const c of conflicts) {
     const row = next.days[c.dayIndex];
     if (!row) continue;
-    row[c.field] = c.newValue;
+    if (c.field === 'offLabel') {
+      const lbl = c.newValue === 'WEEKEND OFF' ? 'WEEKEND OFF' : 'DAY OFF';
+      next.days[c.dayIndex] = { ...blankPaperRow(), offLabel: lbl };
+      touchedHoursOrLodge = true;
+      aiPatches.push({
+        dayIndex: c.dayIndex,
+        field: 'offLabel',
+        value: lbl,
+        fieldLabel: c.fieldLabel,
+      });
+      changes.push(`${c.dayLabel} ${c.fieldLabel}: ${lbl}`);
+      continue;
+    }
+    (row as unknown as Record<string, unknown>)[c.field] = c.newValue;
+    delete row.offLabel;
     aiPatches.push({
       dayIndex: c.dayIndex,
       field: c.field,

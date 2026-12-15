@@ -10,6 +10,7 @@ export interface PaperDayRow {
   location: string;
   amWork: string;
   pmWork: string;
+  offLabel?: 'DAY OFF' | 'WEEKEND OFF';
 }
 
 export type PaperExpenseCategory = 'travel' | 'parking' | 'materials' | 'other';

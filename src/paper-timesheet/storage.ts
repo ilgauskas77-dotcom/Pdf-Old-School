@@ -608,14 +608,24 @@ export function normalisePaperAppSheet(raw: unknown): PaperSheetData {
       rawLodge && !rawLodge.includes('£') && /^\d+(?:\.\d+)?$/.test(rawLodge.trim())
         ? `£${rawLodge.trim()}`
         : rawLodge;
+    const rawOff = typeof r.offLabel === 'string' ? r.offLabel.trim().toUpperCase() : '';
+    const offLabel: PaperDayRow['offLabel'] =
+      rawOff === 'WEEKEND OFF' ? 'WEEKEND OFF' : rawOff === 'DAY OFF' ? 'DAY OFF' : undefined;
+    const location = trimStr(r.location, 180);
+    const amWork = trimStr(r.amWork, 350);
+    const pmWork = trimStr(r.pmWork, 350);
+    const hasActiveContent = Boolean(
+      start.trim() || finish.trim() || lodge.trim() || hours.trim() || location.trim() || amWork.trim() || pmWork.trim()
+    );
     return {
       start,
       finish,
       lodge,
       hours,
-      location: trimStr(r.location, 180),
-      amWork: trimStr(r.amWork, 350),
-      pmWork: trimStr(r.pmWork, 350),
+      location,
+      amWork,
+      pmWork,
+      ...(offLabel && !hasActiveContent ? { offLabel } : {}),
     };
   });
 
@@ -1179,6 +1189,10 @@ export function getPaperMissingItems(sheet: PaperSheetData): PaperMissingItem[] 
   }
 
   sheet.days.forEach((row, i) => {
+    if (row.offLabel) {
+      return;
+    }
+
     const hasAnyCell = Boolean(
       row.start.trim() ||
         row.finish.trim() ||
@@ -1255,6 +1269,14 @@ export function getPaperCompletionProgress(sheet: PaperSheetData): {
   ];
 
   sheet.days.forEach((row, i) => {
+    if (row.offLabel) {
+      if (i < 5) {
+        total += requiredFields.length;
+        filled += requiredFields.length;
+      }
+      return;
+    }
+
     const hasAnyCell = Boolean(
       row.start.trim() ||
         row.finish.trim() ||
@@ -1271,7 +1293,8 @@ export function getPaperCompletionProgress(sheet: PaperSheetData): {
 
     total += requiredFields.length;
     for (const field of requiredFields) {
-      if (row[field].trim()) filled++;
+      const val = row[field];
+      if (typeof val === 'string' && val.trim()) filled++;
     }
   });
 

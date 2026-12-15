@@ -12,6 +12,18 @@ export interface PaperDayRow {
   pmWork: string;
 }
 
+export type PaperExpenseCategory = 'travel' | 'parking' | 'materials' | 'other';
+
+export interface PaperExpenseItem {
+  id: string;
+  category: PaperExpenseCategory;
+  dayIndex?: number;
+  description: string;
+  amount: number;
+  hours?: number;
+  createdAt: string;
+}
+
 export interface PaperSheetData {
   employee: string;
   weekCommencing: string;
@@ -21,6 +33,16 @@ export interface PaperSheetData {
   totalLodge: string;
   totalHours: string;
   days: PaperDayRow[];
+  extras?: PaperExpenseItem[];
+}
+
+export interface QueuedDenzelCommand {
+  id: string;
+  createdAt: string;
+  label: string;
+  text?: string;
+  audioBase64?: string;
+  audioMimeType?: string;
 }
 
 export interface PaperSavedWeek {

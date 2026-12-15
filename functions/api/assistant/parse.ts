@@ -454,6 +454,53 @@ function normalizeHeaderUpdates(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+function normalizeExpenseUpdates(rawExpenses: unknown): Array<{
+  category: 'travel' | 'parking' | 'materials' | 'other';
+  dayIndex?: number;
+  description: string;
+  amount: number;
+  hours?: number;
+}> {
+  if (!Array.isArray(rawExpenses)) return [];
+  return rawExpenses
+    .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+    .map((x) => {
+      const catRaw = typeof x.category === 'string' ? x.category.trim().toLowerCase() : 'other';
+      const category: 'travel' | 'parking' | 'materials' | 'other' =
+        catRaw === 'travel' || catRaw === 'parking' || catRaw === 'materials' ? catRaw : 'other';
+      const amountRaw = typeof x.amount === 'number' ? x.amount : Number(x.amount);
+      const amount =
+        Number.isFinite(amountRaw) && amountRaw > 0 ? Math.round(amountRaw * 100) / 100 : 0;
+      const hoursRaw = typeof x.hours === 'number' ? x.hours : Number(x.hours);
+      const hours =
+        Number.isFinite(hoursRaw) && hoursRaw > 0 ? Math.round(hoursRaw * 100) / 100 : undefined;
+      const dayParsed = typeof x.dayIndex === 'number' ? x.dayIndex : Number(x.dayIndex);
+      const dayIndex =
+        Number.isFinite(dayParsed) && Number.isInteger(Math.trunc(dayParsed)) && Math.trunc(dayParsed) >= 0 && Math.trunc(dayParsed) <= 6
+          ? Math.trunc(dayParsed)
+          : undefined;
+      const fallbackLabel =
+        category === 'parking'
+          ? 'Parking'
+          : category === 'materials'
+            ? 'Materials'
+            : category === 'travel'
+              ? 'Travel'
+              : 'Site expense';
+      const descRaw = sanitizeShortString(x.description, 120);
+      const description = descRaw ? descRaw.charAt(0).toUpperCase() + descRaw.slice(1) : fallbackLabel;
+      return {
+        category,
+        ...(dayIndex !== undefined ? { dayIndex } : {}),
+        description,
+        amount,
+        ...(hours !== undefined ? { hours } : {}),
+      };
+    })
+    .filter((item) => item.amount > 0 || (item.hours !== undefined && item.hours > 0))
+    .slice(0, 12);
+}
+
 const ASSISTANT_MODEL_CHAIN: Array<{
   model: string;
   thinkingLevel: 'LOW' | 'MINIMAL';
@@ -688,6 +735,7 @@ OUTPUT STRICT VALID JSON OBJECT ONLY (no markdown, no explanation) with these ke
 {
   "understood": boolean,
   "intentType": "timesheet" | "chat" | "unclear",
+  "isBanter": boolean,
   "weekTemplate": "none" | "standard" | "long",
   "transcript": string,
   "sanityWarning": string,
@@ -717,7 +765,17 @@ OUTPUT STRICT VALID JSON OBJECT ONLY (no markdown, no explanation) with these ke
       "clearJobs": boolean,
       "overwriteConfirmed": boolean
     }
-  ]
+  ],
+  "expenseUpdates": [
+    {
+      "category": "travel" | "parking" | "materials" | "other",
+      "dayIndex": integer,
+      "description": string,
+      "amount": number,
+      "hours": number
+    }
+  ],
+  "clearExpenses": boolean
 }
 JSON RULES:
 - Always include "understood", "intentType", "transcript", "reply", and "dayUpdates" ([] if none).
@@ -988,7 +1046,7 @@ RULES:
    CRITICAL: If the user names a specific weekday (e.g. "Wednesday afternoon fixing ceiling grid"), you MUST emit that exact day's dayIndex (2 for Wed), EVEN IF "Current sheet" shows that Wednesday or Wednesday PM already has text (like "Continued with the morning’s work.") while Friday is empty! NEVER substitute the nearest blank day — the app pops up a Keep/Overwrite box when overwriteConfirmed=false.
 2. HEADER NAMES & WEEK COMMENCING (headerUpdates):
    - FOREMAN NAME -> headerUpdates.foreman: Recognize ALL variants for the site boss/foreman: "foreman", "foreman name", "forman", "gaffer", "gaffe", "gafė", "gafe", "gaferis", "gafas", "boss", "boss name", "bosas", "boso vardas", "manager", "site manager", "menedžeris", "supervisor", "vadovas", "darbų vadovas", "brigadininkas", "masteris". Extract ONLY the person's capitalized name (e.g. "gafė Tomas" / "boss name is Dave" / "manager Mick" / "foreman John" -> headerUpdates.foreman="Tomas" / "Dave" / "Mick" / "John").
-   - EMPLOYEE NAME -> headerUpdates.employee: Recognize ALL variants for the worker's own name: "employee", "employee name", "worker name", "my name", "my name is", "I am", "I'm", "mano vardas", "darbininko vardas", "darbuotojo vardas". Extract ONLY the person's capitalized name (e.g. "my name is Lukas" / "employee name Jonas" -> headerUpdates.employee="Lukas" / "Jonas").
+   - EMPLOYEE NAME -> headerUpdates.employee: Recognize ALL variants for the worker's own name: "employee", "employee name", "worker name", "my name", "my name is", "I am", "I'm", "mano vardas", "darbininko vardas", "darbuotojo vardas". Extract ONLY the person's capitalized name (e.g. "my name is Lukas" / "employee name Jonas" -> headerUpdates.employee="Lukas" / "Jonas"). NEVER change or emit headerUpdates.employee unless the user explicitly introduces or asks to set their own employee name!
    - WEEK COMMENCING (W/C header row — ALWAYS Mondays only!) -> headerUpdates.weekOffset OR headerUpdates.weekCommencing:
      * "this week", "this Monday", "current week", "week commencing this week/Monday", "šią savaitę", "šis pirmadienis", or bare "week commencing" -> headerUpdates.weekOffset = 0.
      * "last week", "last Monday", "previous week", "previous Monday", "week commencing last week", "week commencing last Monday", "change week commencing to last week", "praeita savaitė", "praeitas pirmadienis", "praėjusi savaitė" -> headerUpdates.weekOffset = -1 (ONLY changes the W/C Monday date unless they explicitly say "copy/kopijuok").
@@ -1022,16 +1080,25 @@ RULES:
    - "Atsimink/remember" -> memorySave; "pamiršk/forget" -> memoryForget.
 12. TRANSCRIPT: ALWAYS populate "transcript" with a short, faithful transcription of what the user actually said in the audio (or typed in Message), so they can see what you heard and teach you if anything was misheard.
 13. ACTIONS: "check" (patikrink/missing), "share" (siųsk PDF), "preview" (peržiūrėti PDF), "signature" (parašas/signature please/open signature pad), else "none".
-14. INTENT TYPE, HUMOUR & REPLY (ALWAYS write "reply" strictly in English / Birmingham Brummie slang — NEVER write Lithuanian in "reply", even if the user spoke Lithuanian!):
+14. INTENT TYPE, HUMOUR, BANTER & AGGRESSION (ALWAYS write "reply" strictly in English / Birmingham Brummie slang — NEVER write Lithuanian or Russian in "reply", even if the user spoke Lithuanian or Russian!):
    - intentType="timesheet": Any clear timesheet/app command (times, site, work, names, W/C date, copy, clear, memory, follow-up fix, or check/share/preview/signature actions). Set understood=true and a short cheeky Brummie English reply ("Sorted, bab!").
-   - intentType="chat": Greetings, small talk, or compliments/praise ("Hello Denzel", "Denzel, how are you?", "How is your today?", "Good luck", "Cheers mate", "Well done", "Legend", "Labas", "Ačiū", "Kaip sekasi?"). Set understood=true, dayUpdates=[], action="none". Answer in English with a fresh, witty, humorous 1-2 sentence Birmingham builder/shopfitter comeback (varying jokes about builders' tea, bacon cobs, spirit levels, hi-vis, rainy Brum, M6 traffic, etc. — never repeat the same joke!).
-   - intentType="unclear": Speech is gibberish ("bla bla bla"), background noise, or unrecognized/unsupported. Set understood=false, dayUpdates=[], action="none". Reply in English with a short, cheeky, humorous Brummie "Sorry, bab..." line asking them to repeat (e.g. joking about sawdust in your ears, noisy Makita drills, or the gaffer mumbling before his tea).`;
+     * If the user mixes anger or swearing INSIDE a clear timesheet command (e.g. "Blyat, put Monday 7 to 7 you lazy bastard" or "Fuck off and fill Iceland Hull"), STILL execute the timesheet update accurately (NEVER put swearwords into any PDF field!), AND set isBanter=true with a sharp, funny Brummie clapback in "reply".
+   - intentType="chat": Greetings, small talk, compliments ("Hello Denzel", "Cheers mate", "Labas", "Ačiū") OR pure swearing, anger, insults, and aggressive rants in English, Russian, or Lithuanian ("fuck off", "you useless twat", "bollocks", "blyat", "suka", "pizdec", "idi nahui", "pashol nahui", "kurva", "blet", "gaidys", "šūdas", "asilo snukis", "ebat", "pidaras", etc.) with NO timesheet instruction.
+     * Set understood=true, dayUpdates=[], action="none".
+     * For aggression/swearing: set isBanter=true! NEVER act offended, NEVER refuse, NEVER lecture them to be polite, and NEVER mark it as "unclear". Give it right back in equal hilarious, cheeky UK Birmingham site-banter style (e.g., teasing their potty mouth being dirtier than a Friday afternoon portaloo, telling Rambo to put the lump hammer down and stick the kettle on before he blows a gasket, firing back cheeky British pub/site roasts — sharp, funny, varied every time!).
+     * For friendly greetings/chat: set isBanter=false and answer with a fresh, witty 1-2 sentence Birmingham builder joke (builders' tea, bacon cobs, spirit levels, hi-vis, rainy Brum, M6 traffic, etc. — never repeat the same joke!).
+   - intentType="unclear": Speech is random gibberish ("bla bla bla"), background noise, or unrecognized non-command mumbling (NOT clear swearing/insults). Set understood=false, dayUpdates=[], action="none". Reply in English with a short, cheeky, humorous Brummie "Sorry, bab..." line asking them to repeat (e.g. joking about sawdust in your ears, noisy Makita drills, or the gaffer mumbling before his tea).
+15. SITE EXPENSES, TRAVEL, PARKING & MATERIALS (expenseUpdates / clearExpenses):
+   - Keep day row "lodge" STRICTLY for £50 overnight lodge!
+   - When the user mentions extra site expenses or travel hours in English or Lithuanian ("parking 12 pounds", "už parkavimą 15 svarų", "materials 24 pounds screws B&Q", "medžiagos 30 svarų", "fuel 40 pounds", "kuras 40 svarų", "2 hours travel", "kelionė 1.5 valandos", "receipt 18.50"): emit clean entries in expenseUpdates=[{category, dayIndex?, description, amount, hours?}] (category: "parking" | "materials" | "travel" | "other", amount in GBP numbers e.g. 12, hours in numbers e.g. 2).
+   - "Clear expenses" / "išvalyk išlaidas" -> set clearExpenses=true.`;
 
     const parseSchema = {
       type: 'OBJECT',
       properties: {
         understood: { type: 'BOOLEAN' },
         intentType: { type: 'STRING' },
+        isBanter: { type: 'BOOLEAN' },
         weekTemplate: { type: 'STRING' },
         transcript: { type: 'STRING' },
         sanityWarning: { type: 'STRING' },
@@ -1090,6 +1157,20 @@ RULES:
             required: ['dayIndex'],
           },
         },
+        expenseUpdates: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              category: { type: 'STRING' },
+              dayIndex: { type: 'INTEGER' },
+              description: { type: 'STRING' },
+              amount: { type: 'NUMBER' },
+              hours: { type: 'NUMBER' },
+            },
+          },
+        },
+        clearExpenses: { type: 'BOOLEAN' },
       },
       required: ['understood', 'reply', 'dayUpdates'],
     };
@@ -1228,9 +1309,19 @@ RULES:
           }
         : undefined;
 
+    const rawCommandForBanter = `${spokenTranscript} ${userText} ${transcript ?? ''}`;
+    const hasSpicyLanguage =
+      /\b(?:fuck\w*|shit\w*|bitch\w*|bastard\w*|wanker\w*|twat\w*|dickhead\w*|bellend\w*|bollocks|prick\w*|asshole\w*|arsehole\w*|cunt\w*|blyat\w*|bliat\w*|blet\w*|suka\w*|nahui\w*|nachui\w*|pizd\w*|pyzd\w*|ebat\w*|yob\w*|pidar\w*|peder\w*|dolbo\w*|mudak\w*|chuj\w*|kurva\w*|gaidys|gaidž\w*|asilas|šūdas|sudas|debil\w*)\b|(?:бля\w*|сук\w*|нах\w*|пизд\w*|еб\w*|пидор\w*|долб\w*|мудак\w*|хуй\w*)/i.test(
+        rawCommandForBanter
+      );
+
+    const fixedExpenses = normalizeExpenseUpdates(parsed.expenseUpdates);
+    const clearExpenses = Boolean(parsed.clearExpenses);
+
     return jsonResponse({
       understood: typeof parsed.understood === 'boolean' ? parsed.understood : true,
       intentType,
+      isBanter: Boolean(parsed.isBanter) || hasSpicyLanguage,
       transcript,
       sanityWarning,
       isCorrectionToLastTurn,
@@ -1245,6 +1336,8 @@ RULES:
         : undefined,
       headerUpdates: fixedHeaders,
       dayUpdates: fixedUpdates,
+      expenseUpdates: fixedExpenses.length > 0 ? fixedExpenses : undefined,
+      clearExpenses: clearExpenses || undefined,
     });
   } catch (err) {
     if (err instanceof GroqHttpError) {

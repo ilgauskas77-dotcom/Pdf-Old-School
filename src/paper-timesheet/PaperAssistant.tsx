@@ -13,6 +13,10 @@ import {
   RotateCcw,
   Send,
   Share2,
+  Trash2,
+  Volume2,
+  VolumeX,
+  WifiOff,
   X,
 } from 'lucide-react';
 import {
@@ -22,7 +26,9 @@ import {
   blankPaperRow,
   buildLearnedPatternsFromHistory,
   calculatePaperDayHours,
+  clearDenzelOfflineQueue,
   clonePaperSheet,
+  enqueueDenzelOfflineCommand,
   formatHoursDisplay,
   formatLodgeOnBlur,
   formatLongDate,
@@ -31,14 +37,26 @@ import {
   loadDenzelChatHistory,
   loadDenzelCorrections,
   loadDenzelMemoryList,
+  loadDenzelOfflineQueue,
+  loadDenzelVoiceReplyEnabled,
   loadDenzelWeeklyTemplates,
   loadPaperSitePresets,
   loadPaperWorkCategories,
   normalizeSiteLocation,
   recordDenzelCorrection,
+  removeDenzelOfflineCommand,
   saveDenzelMemoryList,
+  saveDenzelVoiceReplyEnabled,
 } from './storage';
-import type { DenzelWeeklyTemplate, PaperDayRow, PaperSavedWeek, PaperSheetData } from './types';
+import type {
+  DenzelWeeklyTemplate,
+  PaperDayRow,
+  PaperExpenseCategory,
+  PaperExpenseItem,
+  PaperSavedWeek,
+  PaperSheetData,
+  QueuedDenzelCommand,
+} from './types';
 
 const ORB_POS_STORAGE_KEY = 'spv-paper-app-assistant-orb-v3';
 const ORB_SIZE = 58;
@@ -182,6 +200,7 @@ interface AssistantDayUpdate {
 interface AssistantApiResponse {
   understood?: boolean;
   intentType?: 'timesheet' | 'chat' | 'unclear';
+  isBanter?: boolean;
   transcript?: string;
   reply?: string;
   sanityWarning?: string;
@@ -201,6 +220,14 @@ interface AssistantApiResponse {
     weekCommencing?: string;
   };
   dayUpdates?: AssistantDayUpdate[];
+  expenseUpdates?: Array<{
+    category?: PaperExpenseCategory;
+    dayIndex?: number;
+    description?: string;
+    amount?: number;
+    hours?: number;
+  }>;
+  clearExpenses?: boolean;
   error?: string;
 }
 
@@ -576,6 +603,86 @@ function planAssistantUpdates(
     next.totalLodge = '';
   }
 
+  if (data.clearExpenses) {
+    if (Array.isArray(next.extras) && next.extras.length > 0) {
+      next.extras = [];
+      changes.push('Cleared site expenses & travel');
+    }
+  }
+
+  if (Array.isArray(data.expenseUpdates) && data.expenseUpdates.length > 0) {
+    const existingExtras = Array.isArray(next.extras) ? [...next.extras] : [];
+    for (const rawExp of data.expenseUpdates) {
+      if (!rawExp || typeof rawExp !== 'object') continue;
+      const cat: PaperExpenseCategory =
+        rawExp.category === 'travel' ||
+        rawExp.category === 'parking' ||
+        rawExp.category === 'materials'
+          ? rawExp.category
+          : 'other';
+      const amount =
+        typeof rawExp.amount === 'number' && Number.isFinite(rawExp.amount) && rawExp.amount > 0
+          ? Math.round(rawExp.amount * 100) / 100
+          : 0;
+      const hours =
+        typeof rawExp.hours === 'number' && Number.isFinite(rawExp.hours) && rawExp.hours > 0
+          ? Math.round(rawExp.hours * 100) / 100
+          : 0;
+      if (amount <= 0 && hours <= 0) continue;
+
+      const dayIndex =
+        typeof rawExp.dayIndex === 'number' &&
+        Number.isInteger(rawExp.dayIndex) &&
+        rawExp.dayIndex >= 0 &&
+        rawExp.dayIndex <= 6
+          ? rawExp.dayIndex
+          : undefined;
+
+      const defaultDesc =
+        cat === 'travel'
+          ? 'Travel time'
+          : cat === 'parking'
+            ? 'Site parking'
+            : cat === 'materials'
+              ? 'Materials'
+              : 'Site expense';
+      const description =
+        typeof rawExp.description === 'string' && rawExp.description.trim()
+          ? rawExp.description.trim().slice(0, 120)
+          : defaultDesc;
+
+      const item: PaperExpenseItem = {
+        id: `exp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        category: cat,
+        ...(dayIndex !== undefined ? { dayIndex } : {}),
+        description,
+        amount,
+        ...(hours > 0 ? { hours } : {}),
+        createdAt: new Date().toISOString(),
+      };
+      existingExtras.push(item);
+
+      const catTitle =
+        cat === 'travel'
+          ? 'Travel'
+          : cat === 'parking'
+            ? 'Parking'
+            : cat === 'materials'
+              ? 'Materials'
+              : 'Expense';
+      const dayTag =
+        dayIndex !== undefined && PAPER_SHORT_DAYS[dayIndex] ? `${PAPER_SHORT_DAYS[dayIndex]} ` : '';
+      const valTag = [
+        hours > 0 ? `${hours}h` : '',
+        amount > 0 ? `£${amount.toFixed(2)}` : '',
+      ]
+        .filter(Boolean)
+        .join(' + ');
+      changes.push(`+ ${dayTag}${catTitle}: ${valTag} (${description})`);
+    }
+    next.extras = existingExtras;
+  }
+
   return { nextSheet: next, changes, changed: changes.length > 0, conflicts, aiPatches };
 }
 
@@ -724,6 +831,16 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const [cooldownSeconds, setCooldownSeconds] = useState(0);
   const [resultToast, setResultToast] = useState<ResultToastState | null>(null);
   const [memory, setMemory] = useState<string[]>(() => loadDenzelMemoryList());
+  const [voiceReplyEnabled, setVoiceReplyEnabled] = useState<boolean>(() =>
+    loadDenzelVoiceReplyEnabled()
+  );
+  const [offlineQueue, setOfflineQueue] = useState<QueuedDenzelCommand[]>(() =>
+    loadDenzelOfflineQueue()
+  );
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine
+  );
+  const [isSyncingQueue, setIsSyncingQueue] = useState(false);
   const [audioLevels, setAudioLevels] = useState<number[]>(DEFAULT_AUDIO_LEVELS);
   const [isSpeechSilent, setIsSpeechSilent] = useState(true);
   const [typePromptOpen, setTypePromptOpen] = useState(false);
@@ -788,6 +905,10 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   sheetStatusRef.current = sheetStatus;
   const memoryRef = useRef(memory);
   memoryRef.current = memory;
+  const voiceReplyEnabledRef = useRef(voiceReplyEnabled);
+  voiceReplyEnabledRef.current = voiceReplyEnabled;
+  const isSyncingQueueRef = useRef(false);
+  const conflictPendingRef = useRef(false);
   const posRef = useRef(pos);
   posRef.current = pos;
   const phaseRef = useRef(orbPhase);
@@ -957,9 +1078,47 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     hapticTap(10);
   };
 
+  const cancelDenzelSpeech = () => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      // ignore unsupported TTS cancellation
+    }
+  };
+
+  const speakDenzelReply = (rawText: string) => {
+    if (!voiceReplyEnabledRef.current) return;
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const clean = rawText
+      .replace(/[*_`~]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 260);
+    if (!clean) return;
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(clean);
+      const voices = window.speechSynthesis.getVoices();
+      const ukVoice =
+        voices.find((v) => /^en[-_]GB/i.test(v.lang) && /male|ryan|daniel|george|oliver/i.test(v.name)) ||
+        voices.find((v) => /^en[-_]GB/i.test(v.lang)) ||
+        voices.find((v) => /^en/i.test(v.lang));
+      if (ukVoice) utter.voice = ukVoice;
+      utter.lang = ukVoice?.lang || 'en-GB';
+      utter.rate = 1.04;
+      utter.pitch = 0.96;
+      window.speechSynthesis.speak(utter);
+    } catch {
+      // ignore unsupported browser TTS
+    }
+  };
+
   useEffect(() => {
     const onBrainUpdate = () => {
       setMemory(loadDenzelMemoryList());
+      setVoiceReplyEnabled(loadDenzelVoiceReplyEnabled());
+      setOfflineQueue(loadDenzelOfflineQueue());
     };
     window.addEventListener(DENZEL_BRAIN_UPDATED_EVENT, onBrainUpdate);
     return () => window.removeEventListener(DENZEL_BRAIN_UPDATED_EVENT, onBrainUpdate);
@@ -1041,6 +1200,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   useEffect(() => {
     return () => {
       cancelVoiceHoldTimer();
+      cancelDenzelSpeech();
       isHoldActiveRef.current = false;
       stopMediaTracks();
       if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
@@ -1124,28 +1284,41 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     setTypePromptOpen(true);
   };
 
-  const sendToDenzel = async (payload: {
+  const queueOfflinePayload = (payload: {
     audioBase64?: string;
     audioMimeType?: string;
     text?: string;
   }) => {
+    const nextQueue = enqueueDenzelOfflineCommand(payload);
+    setOfflineQueue(nextQueue);
+    const msg = `No signal, bab — saved offline (#${nextQueue.length}). I'll send it straight through once signal comes back!`;
+    speakDenzelReply(msg);
+    showToast({
+      id: Date.now(),
+      title: 'Saved offline',
+      reply: msg,
+      changes: [],
+      conflicts: [],
+      conflictStatus: 'kept',
+      action: 'none',
+      canUndo: false,
+    });
+  };
+
+  const sendToDenzel = async (payload: {
+    audioBase64?: string;
+    audioMimeType?: string;
+    text?: string;
+    queueItemId?: string;
+  }): Promise<boolean> => {
     pendingRetryPayloadRef.current = payload;
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       setPhaseSync('idle');
-      showToast({
-        id: Date.now(),
-        title: 'No signal, bab',
-        reply: 'Clip saved — tap Retry once you are back online.',
-        changes: [],
-        conflicts: [],
-        conflictStatus: 'kept',
-        action: 'none',
-        canUndo: false,
-        canRetry: true,
-        isError: true,
-      });
-      return;
+      if (!payload.queueItemId) {
+        queueOfflinePayload(payload);
+      }
+      return false;
     }
 
     setPhaseSync('grafting');
@@ -1219,6 +1392,9 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         throw new Error(data.error || `Error (${res.status})`);
       }
 
+      if (payload.queueItemId) {
+        setOfflineQueue(removeDenzelOfflineCommand(payload.queueItemId));
+      }
       pendingRetryPayloadRef.current = null;
 
       const memDiff = mergeDenzelMemory(memoryRef.current, data.memorySave, data.memoryForget);
@@ -1248,6 +1424,9 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       hapticTap(16);
 
       const hasDayUpdates = Array.isArray(data.dayUpdates) && data.dayUpdates.length > 0;
+      const hasExpenseUpdates =
+        Boolean(data.clearExpenses) ||
+        (Array.isArray(data.expenseUpdates) && data.expenseUpdates.length > 0);
       const hasHeaderUpdates = Boolean(
         data.headerUpdates &&
           ((typeof data.headerUpdates.employee === 'string' &&
@@ -1264,6 +1443,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         memDiff.changed ||
         conflicts.length > 0 ||
         hasDayUpdates ||
+        hasExpenseUpdates ||
         hasHeaderUpdates;
 
       const isPureChat =
@@ -1304,7 +1484,9 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
 
       if (conflicts.length > 0) {
         consecutiveFailCountRef.current = 0;
+        conflictPendingRef.current = true;
         setPhaseSync('idle');
+        speakDenzelReply(replyText);
         showToast({
           id: Date.now(),
           title: 'Denzel asks',
@@ -1320,6 +1502,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           defaultFieldHint: firstPatch?.fieldLabel || 'Work / Site',
         });
       } else if (!wasUnderstood) {
+        conflictPendingRef.current = false;
         consecutiveFailCountRef.current += 1;
         setPhaseSync('idle');
         if (consecutiveFailCountRef.current >= 3) {
@@ -1327,6 +1510,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           lastLockoutMessageRef.current = angryLine;
           startDrinkCooldown(10);
           hapticTap(35);
+          speakDenzelReply(angryLine);
           showToast({
             id: Date.now(),
             title: 'Denzel · Tea break warning',
@@ -1349,6 +1533,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
               ? data.reply.trim()
               : pickVariedLine(REPEAT_BANTER_POOL, lastRepeatBanterIdxRef);
 
+          speakDenzelReply(apiRepeat);
           showToast({
             id: Date.now(),
             title: 'Sorry, bab · Repeat please',
@@ -1363,15 +1548,18 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           });
         }
       } else if (isPureChat) {
+        conflictPendingRef.current = false;
         consecutiveFailCountRef.current = 0;
         setPhaseSync('idle');
+        const chatReply =
+          typeof data.reply === 'string' && data.reply.trim()
+            ? data.reply.trim()
+            : "Bostin', bab! Kettle's on and I'm ready to graft!";
+        speakDenzelReply(chatReply);
         showToast({
           id: Date.now(),
           title: 'Denzel',
-          reply:
-            typeof data.reply === 'string' && data.reply.trim()
-              ? data.reply.trim()
-              : "Bostin', bab! Kettle's on and I'm ready to graft!",
+          reply: chatReply,
           transcript: transcriptText || undefined,
           sanityWarning: sanityWarningText || undefined,
           changes: [],
@@ -1382,8 +1570,10 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           isChat: true,
         });
       } else {
+        conflictPendingRef.current = false;
         consecutiveFailCountRef.current = 0;
         setPhaseSync('sorted');
+        speakDenzelReply(replyText);
 
         if (action === 'signature') {
           setResultToast(null);
@@ -1413,15 +1603,29 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             defaultWrongHint: firstPatch?.value || transcriptText,
             defaultFieldHint: firstPatch?.fieldLabel || 'Work / Site',
           });
+        } else if (data.isBanter && replyText) {
+          showToast({
+            id: Date.now(),
+            title: 'Denzel',
+            reply: replyText,
+            transcript: transcriptText || undefined,
+            changes,
+            conflicts: [],
+            conflictStatus: 'kept',
+            action,
+            canUndo: changed,
+            isChat: true,
+          });
         } else {
           setResultToast(null);
         }
       }
+      return true;
     } catch (err) {
       if (controller.signal.aborted) {
         if (abortReasonRef.current === 'user') {
           setPhaseSync('idle');
-          return;
+          return false;
         }
         setPhaseSync('idle');
         showToast({
@@ -1436,10 +1640,19 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           canRetry: Boolean(pendingRetryPayloadRef.current),
           isError: true,
         });
-        return;
+        return false;
       }
 
       setPhaseSync('idle');
+      const isNetworkFailure =
+        (typeof navigator !== 'undefined' && !navigator.onLine) || err instanceof TypeError;
+      if (isNetworkFailure) {
+        if (!payload.queueItemId) {
+          queueOfflinePayload(payload);
+        }
+        return false;
+      }
+
       const errMsg = err instanceof Error ? err.message : 'Could not process that voice command.';
       const isBusy = /busy|flat out|high demand|too many requests|429|503/i.test(errMsg);
       showToast({
@@ -1454,6 +1667,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         canRetry: Boolean(pendingRetryPayloadRef.current),
         isError: true,
       });
+      return false;
     } finally {
       window.clearTimeout(timeoutId);
       if (abortControllerRef.current === controller) {
@@ -1461,6 +1675,58 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       }
     }
   };
+
+  const flushOfflineQueue = async () => {
+    if (isSyncingQueueRef.current) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    if (phaseRef.current === 'recording' || phaseRef.current === 'grafting') return;
+
+    const pending = loadDenzelOfflineQueue();
+    if (pending.length === 0) return;
+
+    isSyncingQueueRef.current = true;
+    setIsSyncingQueue(true);
+    try {
+      for (const item of pending) {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) break;
+        const ok = await sendToDenzel({
+          audioBase64: item.audioBase64,
+          audioMimeType: item.audioMimeType,
+          text: item.text,
+          queueItemId: item.id,
+        });
+        if (!ok || conflictPendingRef.current) break;
+      }
+    } finally {
+      isSyncingQueueRef.current = false;
+      setIsSyncingQueue(false);
+      setOfflineQueue(loadDenzelOfflineQueue());
+    }
+  };
+
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      void flushOfflineQueue();
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    if (navigator.onLine && loadDenzelOfflineQueue().length > 0) {
+      const t = window.setTimeout(() => void flushOfflineQueue(), 900);
+      return () => {
+        window.clearTimeout(t);
+        window.removeEventListener('online', handleOnline);
+        window.removeEventListener('offline', handleOffline);
+      };
+    }
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   const checkHandsfreeAutoStop = (now: number): boolean => {
     if (recordingModeRef.current !== 'handsfree' || autoStopTriggeredRef.current) {
@@ -1725,11 +1991,13 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     hasSpokenRef.current = false;
     autoStopTriggeredRef.current = false;
     stoppingRecordingRef.current = false;
+    cancelDenzelSpeech();
     setTypePromptOpen(false);
 
     if (cooldownSecondsRef.current > 0) {
       isHoldActiveRef.current = false;
       hapticTap(25);
+      speakDenzelReply(lastLockoutMessageRef.current);
       showToast({
         id: Date.now(),
         title: 'Denzel · Tea break warning',
@@ -2006,10 +2274,15 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         }
       }
     }
+    conflictPendingRef.current = false;
+    cancelDenzelSpeech();
     clearTimers();
     setResultToast(null);
     setPhaseSync('sorted');
     hapticTap(14);
+    if (loadDenzelOfflineQueue().length > 0) {
+      window.setTimeout(() => void flushOfflineQueue(), 350);
+    }
   };
 
   const formatTimer = (secs: number) =>
@@ -2081,18 +2354,49 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                 {resultToast.title}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setResultToast(null)}
-              aria-label="Close"
-              className={`min-h-[30px] min-w-[30px] -mt-1 -mr-1 rounded-lg flex items-center justify-center cursor-pointer shrink-0 ${
-                resultToast.isChat
-                  ? 'text-white/70 hover:text-white hover:bg-white/10'
-                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-300 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10'
-              }`}
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-0.5 shrink-0 -mt-1 -mr-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !voiceReplyEnabled;
+                  setVoiceReplyEnabled(next);
+                  saveDenzelVoiceReplyEnabled(next);
+                  if (!next) {
+                    cancelDenzelSpeech();
+                  } else if (resultToast?.reply) {
+                    speakDenzelReply(resultToast.reply);
+                  }
+                }}
+                title={voiceReplyEnabled ? 'Mute Denzel voice' : 'Unmute Denzel voice'}
+                aria-label={voiceReplyEnabled ? 'Mute Denzel voice' : 'Unmute Denzel voice'}
+                className={`min-h-[30px] min-w-[30px] rounded-lg flex items-center justify-center cursor-pointer ${
+                  resultToast.isChat
+                    ? 'text-white/75 hover:text-white hover:bg-white/10'
+                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-300 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10'
+                }`}
+              >
+                {voiceReplyEnabled ? (
+                  <Volume2 className="w-3.5 h-3.5" />
+                ) : (
+                  <VolumeX className="w-3.5 h-3.5" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  cancelDenzelSpeech();
+                  setResultToast(null);
+                }}
+                aria-label="Close"
+                className={`min-h-[30px] min-w-[30px] rounded-lg flex items-center justify-center cursor-pointer ${
+                  resultToast.isChat
+                    ? 'text-white/70 hover:text-white hover:bg-white/10'
+                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-300 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10'
+                }`}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
           {resultToast.transcript && (
@@ -2252,6 +2556,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    cancelDenzelSpeech();
                     onUndo();
                     setResultToast(null);
                   }}
@@ -2397,6 +2702,42 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             <X className="w-4 h-4" />
           </button>
         </form>
+      )}
+
+      {/* Compact Offline Command Queue Bar (only visible when queued items exist) */}
+      {offlineQueue.length > 0 && orbPhase !== 'recording' && (
+        <div
+          style={{
+            bottom: 'calc(66px + env(safe-area-inset-bottom, 0px))',
+          }}
+          className="fixed left-3 z-40 rounded-xl border border-amber-300 dark:border-amber-700/70 bg-white/95 dark:bg-slate-900/95 shadow-lg px-2.5 py-1.5 flex items-center gap-2"
+        >
+          <WifiOff className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+          <span className="text-[11px] font-extrabold text-slate-800 dark:text-slate-100 whitespace-nowrap">
+            {offlineQueue.length} offline queued
+          </span>
+          {isOnline && (
+            <button
+              type="button"
+              disabled={isSyncingQueue}
+              onClick={() => void flushOfflineQueue()}
+              className="min-h-[26px] px-2 rounded-lg bg-[#162d4b] hover:bg-[#1e3d66] disabled:opacity-50 text-white text-[10px] font-extrabold cursor-pointer"
+            >
+              {isSyncingQueue ? 'Sending...' : 'Send now'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              clearDenzelOfflineQueue();
+              setOfflineQueue([]);
+            }}
+            aria-label="Clear offline queue"
+            className="min-h-[26px] min-w-[24px] rounded-lg flex items-center justify-center text-slate-400 hover:text-rose-600 cursor-pointer"
+          >
+            <Trash2 className="w-3 h-3" />
+          </button>
+        </div>
       )}
 
       {/* Draggable Hybrid Denzel Orb / Morphing Dark Recording Capsule (Tap: Hands-free + silence auto-stop · Hold: Push-to-talk · Drag: Move) */}

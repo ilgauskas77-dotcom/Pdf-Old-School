@@ -6,6 +6,8 @@ import {
   Plus,
   Sparkles,
   Trash2,
+  Volume2,
+  VolumeX,
   Wand2,
 } from 'lucide-react';
 import {
@@ -15,11 +17,13 @@ import {
   loadDenzelChatHistory,
   loadDenzelCorrections,
   loadDenzelMemoryList,
+  loadDenzelVoiceReplyEnabled,
   loadDenzelWeeklyTemplates,
   recordDenzelCorrection,
   removeDenzelWeeklyTemplateById,
   saveDenzelCorrections,
   saveDenzelMemoryList,
+  saveDenzelVoiceReplyEnabled,
 } from './storage';
 import type { DenzelCorrection, DenzelWeeklyTemplate, PaperSheetData } from './types';
 
@@ -42,6 +46,9 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
     loadDenzelWeeklyTemplates()
   );
   const [chatCount, setChatCount] = useState<number>(() => loadDenzelChatHistory().length);
+  const [voiceReplyEnabled, setVoiceReplyEnabled] = useState<boolean>(() =>
+    loadDenzelVoiceReplyEnabled()
+  );
 
   const [newRule, setNewRule] = useState('');
   const [wrongInput, setWrongInput] = useState('');
@@ -54,6 +61,7 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
     setCorrections(loadDenzelCorrections());
     setTemplates(loadDenzelWeeklyTemplates());
     setChatCount(loadDenzelChatHistory().length);
+    setVoiceReplyEnabled(loadDenzelVoiceReplyEnabled());
   };
 
   useEffect(() => {
@@ -166,6 +174,47 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
             <span>Reset chat</span>
           </button>
         )}
+      </div>
+
+      {/* Denzel Voice Reply (TTS) Toggle */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/40 px-3 py-2 flex items-center justify-between gap-2">
+        <div className="min-w-0 flex items-center gap-2">
+          {voiceReplyEnabled ? (
+            <Volume2 className="w-4 h-4 text-[#162d4b] dark:text-amber-400 shrink-0" />
+          ) : (
+            <VolumeX className="w-4 h-4 text-slate-400 shrink-0" />
+          )}
+          <div className="min-w-0">
+            <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+              Denzel Voice Reply (TTS)
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              {voiceReplyEnabled ? 'Speaks replies aloud in UK voice' : 'Muted — silent toast only'}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            const next = !voiceReplyEnabled;
+            setVoiceReplyEnabled(next);
+            saveDenzelVoiceReplyEnabled(next);
+            if (!next && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+              try {
+                window.speechSynthesis.cancel();
+              } catch {
+                // ignore
+              }
+            }
+          }}
+          className={`min-h-[32px] px-3 rounded-lg text-[11px] font-extrabold cursor-pointer shrink-0 transition-colors ${
+            voiceReplyEnabled
+              ? 'bg-[#162d4b] text-white dark:bg-amber-500 dark:text-slate-950'
+              : 'border border-slate-300 dark:border-slate-600 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+          }`}
+        >
+          {voiceReplyEnabled ? 'ON' : 'OFF'}
+        </button>
       </div>
 
       {/* Section 1: Confirmed Weekly Work Templates (Saved strictly on Send PDF) */}

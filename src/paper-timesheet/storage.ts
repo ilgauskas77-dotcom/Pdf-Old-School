@@ -4,6 +4,8 @@ import type {
   DenzelWeeklyTemplate,
   DenzelWeeklyTemplateDay,
   PaperDayRow,
+  PaperExpenseCategory,
+  PaperExpenseItem,
   PaperMissingItem,
   PaperSavedWeek,
   PaperSheetData,
@@ -11,6 +13,7 @@ import type {
   PaperViewMode,
   PaperWorkCategory,
   PenInkColor,
+  QueuedDenzelCommand,
 } from './types';
 
 export const PAPER_DAYS = [
@@ -548,6 +551,7 @@ export function blankPaperAppSheet(inkColor: PenInkColor = 'blue'): PaperSheetDa
     totalLodge: '',
     totalHours: '',
     days: Array.from({ length: 7 }, blankPaperRow),
+    extras: [],
   };
 }
 
@@ -611,6 +615,36 @@ export function normalisePaperAppSheet(raw: unknown): PaperSheetData {
       ? `£${rawTotalLodge.trim()}`
       : rawTotalLodge;
 
+  const rawExtras = Array.isArray(obj.extras) ? obj.extras : [];
+  const extras: PaperExpenseItem[] = rawExtras
+    .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+    .map((x, idx): PaperExpenseItem => {
+      const catRaw = typeof x.category === 'string' ? x.category.trim().toLowerCase() : 'other';
+      const category: PaperExpenseCategory =
+        catRaw === 'travel' || catRaw === 'parking' || catRaw === 'materials' ? catRaw : 'other';
+      const amountNum = typeof x.amount === 'number' && Number.isFinite(x.amount) && x.amount >= 0
+        ? Math.round(x.amount * 100) / 100
+        : 0;
+      const hoursNum = typeof x.hours === 'number' && Number.isFinite(x.hours) && x.hours > 0
+        ? Math.round(x.hours * 100) / 100
+        : undefined;
+      const dayIdx =
+        typeof x.dayIndex === 'number' && Number.isInteger(x.dayIndex) && x.dayIndex >= 0 && x.dayIndex <= 6
+          ? x.dayIndex
+          : undefined;
+      return {
+        id: typeof x.id === 'string' && x.id.trim() ? x.id.trim() : `exp-${idx}-${Date.now()}`,
+        category,
+        ...(dayIdx !== undefined ? { dayIndex: dayIdx } : {}),
+        description: trimStr(x.description, 120).trim() || category.charAt(0).toUpperCase() + category.slice(1),
+        amount: amountNum,
+        ...(hoursNum !== undefined ? { hours: hoursNum } : {}),
+        createdAt: typeof x.createdAt === 'string' && x.createdAt ? x.createdAt : new Date().toISOString(),
+      };
+    })
+    .filter((x) => x.amount > 0 || (x.hours !== undefined && x.hours > 0) || Boolean(x.description))
+    .slice(0, 40);
+
   return {
     employee: trimStr(obj.employee, 80),
     weekCommencing: trimStr(obj.weekCommencing, 40),
@@ -620,6 +654,7 @@ export function normalisePaperAppSheet(raw: unknown): PaperSheetData {
     totalLodge,
     totalHours: trimStr(obj.totalHours, 20),
     days,
+    extras,
   };
 }
 
@@ -627,6 +662,7 @@ export function clonePaperSheet(sheet: PaperSheetData): PaperSheetData {
   return {
     ...sheet,
     days: sheet.days.map((row) => ({ ...row })),
+    extras: Array.isArray(sheet.extras) ? sheet.extras.map((e) => ({ ...e })) : [],
   };
 }
 
@@ -981,6 +1017,8 @@ export function computePaperAppTotals(sheet: PaperSheetData): {
   saturdayHours: number;
   sundayHours: number;
   workedDays: number;
+  expensesTotal: number;
+  travelHoursTotal: number;
 } {
   let lodgeSum = 0;
   let hasLodge = false;
@@ -1022,6 +1060,18 @@ export function computePaperAppTotals(sheet: PaperSheetData): {
     }
   });
 
+  const extrasList = Array.isArray(sheet.extras) ? sheet.extras : [];
+  let expensesTotal = 0;
+  let travelHoursTotal = 0;
+  for (const item of extrasList) {
+    if (typeof item.amount === 'number' && Number.isFinite(item.amount) && item.amount > 0) {
+      expensesTotal += item.amount;
+    }
+    if (typeof item.hours === 'number' && Number.isFinite(item.hours) && item.hours > 0) {
+      travelHoursTotal += item.hours;
+    }
+  }
+
   return {
     autoLodge: hasLodge ? `£${Math.round(lodgeSum)}` : '',
     autoHours: hasHours ? formatPaperDuration(totalMinutes) : '',
@@ -1031,6 +1081,8 @@ export function computePaperAppTotals(sheet: PaperSheetData): {
     saturdayHours: saturdayMinutes / 60,
     sundayHours: sundayMinutes / 60,
     workedDays,
+    expensesTotal: Math.round(expensesTotal * 100) / 100,
+    travelHoursTotal: Math.round(travelHoursTotal * 100) / 100,
   };
 }
 
@@ -1346,6 +1398,8 @@ const PAPER_VIEW_MODE_KEY = 'spv-paper-app-view-mode-v1';
 export const DENZEL_MEMORY_STORAGE_KEY = 'spv-paper-app-denzel-memory-v1';
 const DENZEL_CORRECTIONS_STORAGE_KEY = 'spv-paper-app-denzel-corrections-v1';
 const DENZEL_CHAT_STORAGE_KEY = 'spv-paper-app-denzel-chat-v1';
+const DENZEL_VOICE_REPLY_STORAGE_KEY = 'spv-paper-app-denzel-tts-v1';
+const DENZEL_OFFLINE_QUEUE_STORAGE_KEY = 'spv-paper-app-denzel-offline-queue-v1';
 export const DENZEL_BRAIN_UPDATED_EVENT = 'spv-denzel-brain-updated';
 
 export function emitDenzelBrainUpdated(): void {
@@ -1355,6 +1409,96 @@ export function emitDenzelBrainUpdated(): void {
   } catch {
     // ignore
   }
+}
+
+export function loadDenzelVoiceReplyEnabled(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const raw = localStorage.getItem(DENZEL_VOICE_REPLY_STORAGE_KEY);
+    return raw !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+export function saveDenzelVoiceReplyEnabled(enabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(DENZEL_VOICE_REPLY_STORAGE_KEY, enabled ? 'true' : 'false');
+    emitDenzelBrainUpdated();
+  } catch {
+    // ignore
+  }
+}
+
+export function loadDenzelOfflineQueue(): QueuedDenzelCommand[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(DENZEL_OFFLINE_QUEUE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (x): x is QueuedDenzelCommand =>
+          Boolean(
+            x &&
+              typeof x === 'object' &&
+              typeof (x as QueuedDenzelCommand).id === 'string' &&
+              (typeof (x as QueuedDenzelCommand).text === 'string' ||
+                typeof (x as QueuedDenzelCommand).audioBase64 === 'string')
+          )
+      )
+      .slice(0, 10);
+  } catch {
+    return [];
+  }
+}
+
+function saveDenzelOfflineQueue(items: QueuedDenzelCommand[]): void {
+  if (typeof window === 'undefined') return;
+  const trimmed = items.slice(-10);
+  for (let start = 0; start <= trimmed.length; start++) {
+    try {
+      localStorage.setItem(DENZEL_OFFLINE_QUEUE_STORAGE_KEY, JSON.stringify(trimmed.slice(start)));
+      emitDenzelBrainUpdated();
+      return;
+    } catch {
+      // If quota exceeded by large base64 clips, drop oldest item and retry
+    }
+  }
+}
+
+export function enqueueDenzelOfflineCommand(cmd: {
+  text?: string;
+  audioBase64?: string;
+  audioMimeType?: string;
+}): QueuedDenzelCommand[] {
+  const existing = loadDenzelOfflineQueue();
+  const label = cmd.text?.trim()
+    ? cmd.text.trim().slice(0, 60)
+    : `Voice clip (${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })})`;
+  const item: QueuedDenzelCommand = {
+    id: `oq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    createdAt: new Date().toISOString(),
+    label,
+    ...(cmd.text ? { text: cmd.text } : {}),
+    ...(cmd.audioBase64 ? { audioBase64: cmd.audioBase64 } : {}),
+    ...(cmd.audioMimeType ? { audioMimeType: cmd.audioMimeType } : {}),
+  };
+  const next = [...existing, item].slice(-10);
+  saveDenzelOfflineQueue(next);
+  return loadDenzelOfflineQueue();
+}
+
+export function removeDenzelOfflineCommand(id: string): QueuedDenzelCommand[] {
+  const next = loadDenzelOfflineQueue().filter((x) => x.id !== id);
+  saveDenzelOfflineQueue(next);
+  return next;
+}
+
+export function clearDenzelOfflineQueue(): void {
+  saveDenzelOfflineQueue([]);
 }
 
 export function loadPaperViewMode(): PaperViewMode {

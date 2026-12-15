@@ -740,6 +740,8 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const vizStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const audioSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const audioHighpassRef = useRef<BiquadFilterNode | null>(null);
+  const audioLowpassRef = useRef<BiquadFilterNode | null>(null);
   const audioAnalyserRef = useRef<AnalyserNode | null>(null);
   const audioSilentGainRef = useRef<GainNode | null>(null);
   const audioRafRef = useRef<number | null>(null);
@@ -845,6 +847,22 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
         // ignore
       }
       audioSourceRef.current = null;
+    }
+    if (audioHighpassRef.current) {
+      try {
+        audioHighpassRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      audioHighpassRef.current = null;
+    }
+    if (audioLowpassRef.current) {
+      try {
+        audioLowpassRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      audioLowpassRef.current = null;
     }
     if (audioAnalyserRef.current) {
       try {
@@ -1448,7 +1466,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     if (recordingModeRef.current !== 'handsfree' || autoStopTriggeredRef.current) {
       return false;
     }
-    if (hasSpokenRef.current && now - lastSpeechAtRef.current >= 2600) {
+    if (hasSpokenRef.current && now - lastSpeechAtRef.current >= 2000) {
       autoStopTriggeredRef.current = true;
       void handleStopRecordingAndRun();
       return true;
@@ -1488,31 +1506,59 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       vizStreamRef.current = vizStream;
 
       const source = ctx.createMediaStreamSource(vizStream);
+      // Bandpass filter VAD analyser strictly to human vocal frequencies (200Hz–3500Hz)
+      // so low rumbles (vans, thuds, footsteps) and high tool screeches (grinders, drills, hiss) are attenuated.
+      const highpass = ctx.createBiquadFilter();
+      highpass.type = 'highpass';
+      highpass.frequency.value = 200;
+      highpass.Q.value = 0.8;
+
+      const lowpass = ctx.createBiquadFilter();
+      lowpass.type = 'lowpass';
+      lowpass.frequency.value = 3500;
+      lowpass.Q.value = 0.8;
+
       const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.55;
+      analyser.fftSize = 512;
+      analyser.smoothingTimeConstant = 0.45;
 
       // Connect through a zero-gain node to destination so iOS Safari/WebKit actively pulls the analyser
       const silentGain = ctx.createGain();
       silentGain.gain.value = 0;
 
-      source.connect(analyser);
+      source.connect(highpass);
+      highpass.connect(lowpass);
+      lowpass.connect(analyser);
       analyser.connect(silentGain);
       silentGain.connect(ctx.destination);
 
       audioSourceRef.current = source;
+      audioHighpassRef.current = highpass;
+      audioLowpassRef.current = lowpass;
       audioAnalyserRef.current = analyser;
       audioSilentGainRef.current = silentGain;
 
       const freqData = new Uint8Array(analyser.frequencyBinCount);
       const timeData = new Uint8Array(analyser.fftSize);
+      const binHz = (ctx.sampleRate || 48000) / analyser.fftSize;
+      const freqToBin = (hz: number) =>
+        Math.max(1, Math.min(analyser.frequencyBinCount - 1, Math.round(hz / binHz)));
+
+      const lowVoiceStartBin = freqToBin(260);
+      const lowVoiceEndBin = freqToBin(1150);
+      const midVoiceStartBin = Math.min(lowVoiceEndBin + 1, freqToBin(2550));
+      const midVoiceEndBin = freqToBin(2550);
+      const vizBandBins = [260, 460, 750, 1200, 1850, 2600].map(freqToBin);
+
       lastVizUiUpdateRef.current = 0;
       lastSilentStateRef.current = true;
 
       let smoothedRms = 0;
-      let noiseRmsFloor = 0.012;
-      let noiseFreqFloor = 8;
-      let activeFrames = 0;
+      let noiseRmsFloor = 0.015;
+      let noiseLowFloor = 10;
+      let noiseVoiceFloor = 10;
+      let speechStreak = 0;
+      let speechBurstStartedAt = 0;
       let lastSampleAt = 0;
 
       const sampleAndRender = () => {
@@ -1540,61 +1586,89 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           sqSum += dev * dev;
         }
         const rms = timeData.length > 0 ? Math.sqrt(sqSum / timeData.length) : 0;
-        smoothedRms = smoothedRms * 0.5 + rms * 0.5;
+        smoothedRms = smoothedRms * 0.55 + rms * 0.45;
 
-        let freqSum = 0;
-        let freqPeak = 0;
-        const binCount = Math.min(26, freqData.length);
-        for (let i = 2; i < binCount; i++) {
-          const val = freqData[i] ?? 0;
-          freqSum += val;
-          if (val > freqPeak) freqPeak = val;
+        let lowSum = 0;
+        let lowCount = 0;
+        for (let i = lowVoiceStartBin; i <= lowVoiceEndBin; i++) {
+          lowSum += freqData[i] ?? 0;
+          lowCount += 1;
         }
-        const freqAvg = binCount > 2 ? freqSum / (binCount - 2) : 0;
+        const vocalLowAvg = lowCount > 0 ? lowSum / lowCount : 0;
 
-        const elapsedMs = now - recordingStartedAtRef.current;
-        const rmsThreshold = Math.max(0.02, noiseRmsFloor * 2.0);
-        const freqAvgThreshold = Math.max(14, noiseFreqFloor * 1.9);
-        const freqPeakThreshold = Math.max(32, noiseFreqFloor * 3.2);
+        let midSum = 0;
+        let midCount = 0;
+        for (let i = midVoiceStartBin; i <= midVoiceEndBin; i++) {
+          midSum += freqData[i] ?? 0;
+          midCount += 1;
+        }
+        const vocalMidAvg = midCount > 0 ? midSum / midCount : 0;
 
-        const rawActive =
-          elapsedMs >= 160 &&
-          (smoothedRms > rmsThreshold ||
-            freqAvg > freqAvgThreshold ||
-            freqPeak > freqPeakThreshold);
+        // Weighted human vocal formant band (stronger weight on fundamental/F1 260–1150Hz to ignore whispers & hisses)
+        const voiceAvg = vocalLowAvg * 0.62 + vocalMidAvg * 0.38;
 
-        if (rawActive) {
-          activeFrames += 1;
-        } else {
-          activeFrames = 0;
-          if (elapsedMs >= 160) {
-            // Adapt gently to room noise floor while silent so iOS AGC hiss doesn't block auto-stop
-            if (rms < noiseRmsFloor) {
-              noiseRmsFloor = Math.max(0.008, noiseRmsFloor * 0.85 + rms * 0.15);
-            } else if (rms < noiseRmsFloor * 1.7) {
-              noiseRmsFloor = Math.min(0.04, noiseRmsFloor * 0.97 + rms * 0.03);
-            }
-            if (freqAvg < noiseFreqFloor) {
-              noiseFreqFloor = Math.max(5, noiseFreqFloor * 0.85 + freqAvg * 0.15);
-            } else if (freqAvg < noiseFreqFloor * 1.7) {
-              noiseFreqFloor = Math.min(20, noiseFreqFloor * 0.97 + freqAvg * 0.03);
-            }
+        const binActiveFloor = Math.max(24, noiseVoiceFloor * 1.75);
+        let activeVoiceBins = 0;
+        for (let i = lowVoiceStartBin; i <= midVoiceEndBin; i++) {
+          if ((freqData[i] ?? 0) > binActiveFloor) {
+            activeVoiceBins += 1;
           }
         }
 
-        const wasRecentlySpeaking = hasSpokenRef.current && now - lastSpeechAtRef.current < 280;
-        const strongOnset =
+        const elapsedMs = now - recordingStartedAtRef.current;
+        const rmsThreshold = Math.max(0.028, noiseRmsFloor * 2.35);
+        const lowThreshold = Math.max(20, noiseLowFloor * 1.85);
+        const voiceThreshold = Math.max(22, noiseVoiceFloor * 2.05);
+
+        // Require BOTH vocal-band RMS and multi-bin harmonic formant energy (rejects single-frequency tool whines, whispers, and sub-bass bumps)
+        const rawSpeechFrame =
           elapsedMs >= 160 &&
-          (smoothedRms > rmsThreshold * 1.45 || freqPeak > freqPeakThreshold * 1.35);
-        const isSpeakingNow =
-          rawActive && (wasRecentlySpeaking || activeFrames >= 2 || strongOnset);
+          smoothedRms > rmsThreshold &&
+          vocalLowAvg > lowThreshold &&
+          voiceAvg > voiceThreshold &&
+          activeVoiceBins >= 3;
+
+        if (rawSpeechFrame) {
+          if (speechBurstStartedAt === 0) {
+            speechBurstStartedAt = now;
+            speechStreak = 1;
+          } else {
+            speechStreak += 1;
+          }
+        } else {
+          speechBurstStartedAt = 0;
+          speechStreak = 0;
+        }
+
+        const burstDurationMs = speechBurstStartedAt > 0 ? now - speechBurstStartedAt : 0;
+        // Initial word onset must sustain >=120ms & >=3 frames (blocks hammer bangs/clinks); ongoing words require >=65ms & >=2 frames
+        const isSpeakingNow = hasSpokenRef.current
+          ? rawSpeechFrame && speechStreak >= 2 && burstDurationMs >= 65
+          : rawSpeechFrame && speechStreak >= 3 && burstDurationMs >= 120;
 
         if (isSpeakingNow) {
           hasSpokenRef.current = true;
           lastSpeechAtRef.current = now;
+        } else if (elapsedMs >= 160 && !rawSpeechFrame) {
+          // Continuously adapt ambient floor on non-speech frames (handles vans, generators, fans, radio)
+          if (rms < noiseRmsFloor) {
+            noiseRmsFloor = Math.max(0.01, noiseRmsFloor * 0.86 + rms * 0.14);
+          } else {
+            noiseRmsFloor = Math.min(0.11, noiseRmsFloor * 0.96 + rms * 0.04);
+          }
+          if (vocalLowAvg < noiseLowFloor) {
+            noiseLowFloor = Math.max(7, noiseLowFloor * 0.86 + vocalLowAvg * 0.14);
+          } else {
+            noiseLowFloor = Math.min(62, noiseLowFloor * 0.96 + vocalLowAvg * 0.04);
+          }
+          if (voiceAvg < noiseVoiceFloor) {
+            noiseVoiceFloor = Math.max(7, noiseVoiceFloor * 0.86 + voiceAvg * 0.14);
+          } else {
+            noiseVoiceFloor = Math.min(62, noiseVoiceFloor * 0.96 + voiceAvg * 0.04);
+          }
         }
 
-        const withinHangover = hasSpokenRef.current && now - lastSpeechAtRef.current < 280;
+        const withinHangover = hasSpokenRef.current && now - lastSpeechAtRef.current < 260;
         const showDots = !isSpeakingNow && !withinHangover;
 
         if (now - lastVizUiUpdateRef.current >= 45 || showDots !== lastSilentStateRef.current) {
@@ -1607,7 +1681,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             setIsSpeechSilent(false);
             const rmsBoost = Math.min(1, smoothedRms * 6.5);
             const weights = [0.78, 0.95, 1.0, 1.0, 0.92, 0.74];
-            const bands = [1, 2, 4, 7, 11, 16].map((bin, idx) => {
+            const bands = vizBandBins.map((bin, idx) => {
               const freqVal = (freqData[bin] ?? 0) / 160;
               const combined = Math.max(freqVal, rmsBoost * (weights[idx] ?? 0.85));
               return Math.min(1, Math.max(0.18, combined));
@@ -1631,7 +1705,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       silenceTimerRef.current = window.setInterval(() => {
         if (!visualizerActiveRef.current || phaseRef.current !== 'recording') return;
         sampleAndRender();
-      }, 120);
+      }, 100);
 
       audioRafRef.current = window.requestAnimationFrame(tick);
     } catch {
@@ -1694,7 +1768,19 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     const unlockedCtx = ensureUnlockedAudioContext();
     startingRecordingRef.current = true;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            noiseSuppression: true,
+            echoCancellation: true,
+            autoGainControl: true,
+            channelCount: 1,
+          },
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
       startingRecordingRef.current = false;
 
       if (mode === 'hold' && !isHoldActiveRef.current) {

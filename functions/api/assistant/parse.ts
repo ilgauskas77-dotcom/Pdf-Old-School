@@ -619,7 +619,8 @@ async function transcribeWithGroq(
   const form = new FormData();
   form.append('file', base64ToBlob(audioBase64, audioMimeType), `voice.${audioExtFromMime(audioMimeType)}`);
   form.append('model', GROQ_WHISPER_MODEL);
-  form.append('response_format', 'json');
+  form.append('response_format', 'verbose_json');
+  form.append('timestamp_granularities[]', 'segment');
   form.append('temperature', '0');
   form.append(
     'prompt',
@@ -634,12 +635,52 @@ async function transcribeWithGroq(
 
   const data = (await resp.json().catch(() => ({}))) as {
     text?: string;
+    segments?: Array<{
+      text?: string;
+      no_speech_prob?: number;
+      avg_logprob?: number;
+    }>;
     error?: { message?: string };
   };
   if (!resp.ok) {
     throw new GroqHttpError(resp.status, data.error?.message || `Groq Whisper error (${resp.status})`);
   }
-  return typeof data.text === 'string' ? data.text.trim() : '';
+
+  let transcript = '';
+  if (Array.isArray(data.segments) && data.segments.length > 0) {
+    const kept = data.segments
+      .filter((seg) => {
+        const segText = typeof seg?.text === 'string' ? seg.text.trim() : '';
+        if (!segText) return false;
+        const noSpeech = typeof seg.no_speech_prob === 'number' ? seg.no_speech_prob : 0;
+        const avgLogprob = typeof seg.avg_logprob === 'number' ? seg.avg_logprob : 0;
+        if (noSpeech >= 0.85) return false;
+        if (noSpeech >= 0.65 && avgLogprob < -0.75) return false;
+        if (
+          noSpeech >= 0.55 &&
+          /^(?:thank you\.?|thanks for watching[.!]*|subtitles by.*|amara\.org.*|you\.?|bye\.?|ačiū\.?|\.{2,})$/i.test(
+            segText
+          )
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .map((seg) => (typeof seg.text === 'string' ? seg.text.trim() : ''))
+      .filter(Boolean);
+    transcript = kept.join(' ').trim();
+  } else {
+    transcript = typeof data.text === 'string' ? data.text.trim() : '';
+  }
+
+  if (
+    /^(?:subtitles by.*|amara\.org.*|thanks?\s+for\s+watching[.!]*|\.{2,}|[\W_]+)$/i.test(
+      transcript
+    )
+  ) {
+    return '';
+  }
+  return transcript;
 }
 
 const GROQ_JSON_CONTRACT = `

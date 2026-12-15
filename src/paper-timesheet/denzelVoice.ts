@@ -1,9 +1,10 @@
-let playbackCtx: AudioContext | null = null;
 let activeUtterance: SpeechSynthesisUtterance | null = null;
 let activeSpeakDelayTimer: number | null = null;
+let activeWatchdogTimer: number | null = null;
 let activeSpeakSessionId = 0;
 let lockedVoiceURI: string | null = null;
 let voicesWarmedUp = false;
+const failedVoiceURIs = new Set<string>();
 
 export type DenzelTtsFailureReason = 'unsupported' | 'tts_error' | 'aborted';
 
@@ -149,6 +150,8 @@ function isExplicitMaleVoice(voice: SpeechSynthesisVoice): boolean {
 }
 
 function scorePhoneVoice(voice: SpeechSynthesisVoice): number {
+  if (failedVoiceURIs.has(voice.voiceURI)) return -20000;
+
   const lang = (voice.lang || '').toLowerCase();
   if (!lang.startsWith('en')) return -10000;
 
@@ -157,6 +160,7 @@ function scorePhoneVoice(voice: SpeechSynthesisVoice): number {
   const isFemaleOrNovelty = containsPattern(meta, KNOWN_FEMALE_OR_NOVELTY_PATTERNS);
   const isMaleUk = containsPattern(meta, KNOWN_MALE_UK_PATTERNS);
   const isMaleAny = containsPattern(meta, KNOWN_MALE_ENGLISH_PATTERNS);
+  const isNetworkOnly = voice.localService === false || meta.includes('network');
 
   if (isFemaleOrNovelty) {
     return isUk ? -500 : -900;
@@ -174,13 +178,18 @@ function scorePhoneVoice(voice: SpeechSynthesisVoice): number {
       score += 40;
     }
   } else if (isUk) {
-    score = 350;
+    score = 380;
   } else {
     score = 120;
   }
 
-  if (voice.localService) score += 25;
-  if (meta.includes('enhanced') || meta.includes('premium') || meta.includes('natural')) score += 15;
+  // Strongly prefer local voices so Android/iOS speak instantly & never fail on remote network TTS
+  if (isNetworkOnly) {
+    score -= 450;
+  } else {
+    score += 320;
+  }
+
   return score;
 }
 
@@ -202,11 +211,10 @@ function warmUpVoices(): SpeechSynthesisVoice[] {
 function pickLockedDenzelVoice(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice | null {
   if (!voices.length) return null;
 
-  if (lockedVoiceURI) {
+  if (lockedVoiceURI && !failedVoiceURIs.has(lockedVoiceURI)) {
     const existing = voices.find((v) => v.voiceURI === lockedVoiceURI);
-    if (existing) {
-      // Only upgrade if the previously locked voice wasn't explicit UK male and voices finished loading a real UK male
-      if (scorePhoneVoice(existing) >= 1000) return existing;
+    if (existing && scorePhoneVoice(existing) > 0) {
+      return existing;
     }
   }
 
@@ -225,7 +233,7 @@ function pickLockedDenzelVoice(voices: SpeechSynthesisVoice[]): SpeechSynthesisV
     return best;
   }
 
-  return best;
+  return null;
 }
 
 export function setIosAudioSessionType(type: 'playback' | 'play-and-record' | 'auto'): void {
@@ -240,70 +248,37 @@ export function setIosAudioSessionType(type: 'playback' | 'play-and-record' | 'a
   }
 }
 
-function getPlaybackAudioContext(): AudioContext | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return null;
-    if (!playbackCtx || playbackCtx.state === 'closed') {
-      playbackCtx = new AudioCtx();
-    }
-    return playbackCtx;
-  } catch {
-    return null;
-  }
-}
-
-export function unlockDenzelPlaybackAudio(options: { primeSpeech?: boolean } = {}): void {
+export function unlockDenzelPlaybackAudio(_options: { primeSpeech?: boolean } = {}): void {
   if (typeof window === 'undefined') return;
   setIosAudioSessionType('playback');
   warmUpVoices();
 
-  const ctx = getPlaybackAudioContext();
-  if (ctx) {
-    try {
-      if (ctx.state === 'suspended') {
-        void ctx.resume().catch(() => {
-          // ignore before user gesture
-        });
-      }
-      const silentBuf = ctx.createBuffer(1, 1, 22050);
-      const src = ctx.createBufferSource();
-      src.buffer = silentBuf;
-      src.connect(ctx.destination);
-      src.start(0);
-    } catch {
-      // ignore WebAudio unlock error
-    }
-  }
-
-  if (options.primeSpeech !== false && 'speechSynthesis' in window) {
+  if ('speechSynthesis' in window) {
     try {
       const synth = window.speechSynthesis;
       if (synth.paused) {
         synth.resume();
       }
-      if (!synth.speaking && !synth.pending) {
-        const silentUtter = new SpeechSynthesisUtterance(' ');
-        silentUtter.volume = 0;
-        silentUtter.rate = 10;
-        silentUtter.lang = 'en-GB';
-        synth.speak(silentUtter);
-      }
     } catch {
-      // ignore speechSynthesis unlock errors
+      // ignore speechSynthesis resume errors
     }
+  }
+}
+
+function clearSpeakTimers(): void {
+  if (activeSpeakDelayTimer !== null) {
+    window.clearTimeout(activeSpeakDelayTimer);
+    activeSpeakDelayTimer = null;
+  }
+  if (activeWatchdogTimer !== null) {
+    window.clearTimeout(activeWatchdogTimer);
+    activeWatchdogTimer = null;
   }
 }
 
 export function stopDenzelSpeech(): void {
   activeSpeakSessionId += 1;
-  if (activeSpeakDelayTimer !== null) {
-    window.clearTimeout(activeSpeakDelayTimer);
-    activeSpeakDelayTimer = null;
-  }
+  clearSpeakTimers();
   activeUtterance = null;
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
@@ -317,37 +292,6 @@ export function stopDenzelSpeech(): void {
   }
 }
 
-function waitForPhoneVoices(timeoutMs = 250): Promise<SpeechSynthesisVoice[]> {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-    return Promise.resolve([]);
-  }
-  const synth = window.speechSynthesis;
-  const initial = synth.getVoices();
-  if (initial.length > 0) return Promise.resolve(initial);
-
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timer);
-      if (typeof synth.removeEventListener === 'function') {
-        synth.removeEventListener('voiceschanged', onVoicesChanged);
-      }
-      resolve(synth.getVoices());
-    };
-    const onVoicesChanged = () => {
-      if (synth.getVoices().length > 0) {
-        finish();
-      }
-    };
-    const timer = window.setTimeout(finish, timeoutMs);
-    if (typeof synth.addEventListener === 'function') {
-      synth.addEventListener('voiceschanged', onVoicesChanged);
-    }
-  });
-}
-
 function formatSpeechText(rawText: string): string {
   return rawText
     .replace(/[*_`~]/g, ' ')
@@ -356,84 +300,178 @@ function formatSpeechText(rawText: string): string {
     .slice(0, 320);
 }
 
-function speakWithPhoneSynth(cleanText: string, voices: SpeechSynthesisVoice[], sessionId: number): boolean {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return false;
-  if (sessionId !== activeSpeakSessionId) return false;
+interface SpeakAttemptConfig {
+  voice: SpeechSynthesisVoice | null;
+  lang: string;
+  pitch: number;
+}
 
-  const synth = window.speechSynthesis;
-  const selectedVoice = pickLockedDenzelVoice(voices);
-  const utter = new SpeechSynthesisUtterance(cleanText);
-  if (selectedVoice) {
-    utter.voice = selectedVoice;
-    utter.lang = selectedVoice.lang || 'en-GB';
-  } else {
-    utter.lang = 'en-GB';
+function runSpeakAttempt(
+  cleanText: string,
+  attempts: SpeakAttemptConfig[],
+  attemptIdx: number,
+  sessionId: number,
+  resolve: (result: DenzelSpeechResult) => void
+): void {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    resolve({ ok: false, reason: 'unsupported' });
+    return;
+  }
+  if (sessionId !== activeSpeakSessionId) {
+    resolve({ ok: false, reason: 'aborted' });
+    return;
   }
 
-  // Slightly brisk builder pace + masculine pitch (slightly deeper if device lacks an explicit male voice)
-  const explicitMale = selectedVoice ? isExplicitMaleVoice(selectedVoice) : false;
-  utter.rate = 1.05;
-  utter.pitch = explicitMale ? 0.94 : 0.84;
+  const cfg = attempts[attemptIdx];
+  if (!cfg) {
+    resolve({ ok: false, reason: 'tts_error' });
+    return;
+  }
+
+  const synth = window.speechSynthesis;
+  const utter = new SpeechSynthesisUtterance(cleanText);
+  if (cfg.voice) {
+    utter.voice = cfg.voice;
+    utter.lang = cfg.voice.lang || cfg.lang;
+  } else if (cfg.lang) {
+    utter.lang = cfg.lang;
+  }
+
+  utter.rate = 1.04;
+  utter.pitch = cfg.pitch;
   utter.volume = 1;
 
-  activeUtterance = utter;
+  let settled = false;
+  let started = false;
+
+  const advanceOrFinish = (failed: boolean) => {
+    if (settled) return;
+    settled = true;
+    if (activeWatchdogTimer !== null) {
+      window.clearTimeout(activeWatchdogTimer);
+      activeWatchdogTimer = null;
+    }
+    if (sessionId !== activeSpeakSessionId) {
+      resolve({ ok: false, reason: 'aborted' });
+      return;
+    }
+    if (!failed) {
+      resolve({ ok: true });
+      return;
+    }
+
+    if (cfg.voice) {
+      failedVoiceURIs.add(cfg.voice.voiceURI);
+      if (lockedVoiceURI === cfg.voice.voiceURI) {
+        lockedVoiceURI = null;
+      }
+    }
+
+    if (attemptIdx + 1 < attempts.length) {
+      try {
+        if (synth.speaking || synth.pending) {
+          synth.cancel();
+        }
+      } catch {
+        // ignore
+      }
+      runSpeakAttempt(cleanText, attempts, attemptIdx + 1, sessionId, resolve);
+    } else {
+      resolve({ ok: false, reason: 'tts_error' });
+    }
+  };
+
+  utter.onstart = () => {
+    started = true;
+    advanceOrFinish(false);
+  };
+
   utter.onend = () => {
     if (activeUtterance === utter) activeUtterance = null;
+    if (!settled) advanceOrFinish(false);
   };
-  utter.onerror = () => {
+
+  utter.onerror = (ev) => {
     if (activeUtterance === utter) activeUtterance = null;
+    const errCode = typeof ev?.error === 'string' ? ev.error : '';
+    if (errCode === 'interrupted' || errCode === 'canceled') {
+      if (!settled) {
+        settled = true;
+        resolve({ ok: false, reason: 'aborted' });
+      }
+      return;
+    }
+    advanceOrFinish(true);
   };
+
+  activeUtterance = utter;
+
+  activeWatchdogTimer = window.setTimeout(() => {
+    activeWatchdogTimer = null;
+    if (settled || sessionId !== activeSpeakSessionId) return;
+    if (started || synth.speaking) {
+      advanceOrFinish(false);
+      return;
+    }
+    advanceOrFinish(true);
+  }, 700);
 
   try {
     if (synth.paused) {
       synth.resume();
     }
     synth.speak(utter);
-    return true;
   } catch {
-    if (activeUtterance === utter) activeUtterance = null;
-    return false;
+    advanceOrFinish(true);
   }
 }
 
-export async function playDenzelSpeech(rawText: string): Promise<DenzelSpeechResult> {
+export function playDenzelSpeech(rawText: string): Promise<DenzelSpeechResult> {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-    return { ok: false, reason: 'unsupported' };
+    return Promise.resolve({ ok: false, reason: 'unsupported' });
   }
   const clean = formatSpeechText(rawText);
-  if (!clean) return { ok: false, reason: 'tts_error' };
+  if (!clean) return Promise.resolve({ ok: false, reason: 'tts_error' });
 
   const synth = window.speechSynthesis;
   const wasActive = synth.speaking || synth.pending;
 
-  stopDenzelSpeech();
+  if (wasActive) {
+    stopDenzelSpeech();
+  } else {
+    activeSpeakSessionId += 1;
+    clearSpeakTimers();
+  }
+
   const sessionId = activeSpeakSessionId;
   setIosAudioSessionType('playback');
 
   const voices = warmUpVoices();
-  if (voices.length > 0 && !wasActive) {
-    const spoke = speakWithPhoneSynth(clean, voices, sessionId);
-    return spoke ? { ok: true } : { ok: false, reason: 'tts_error' };
-  }
+  const selectedVoice = pickLockedDenzelVoice(voices);
+  const explicitMale = selectedVoice ? isExplicitMaleVoice(selectedVoice) : false;
 
-  // Either wait briefly for cold-start voice list, or give Android Chrome 30ms to settle after synth.cancel()
-  const loadedVoices = voices.length > 0 ? voices : await waitForPhoneVoices(260);
-  if (sessionId !== activeSpeakSessionId) return { ok: false, reason: 'aborted' };
-
-  if (wasActive) {
-    return new Promise((resolve) => {
-      activeSpeakDelayTimer = window.setTimeout(() => {
-        activeSpeakDelayTimer = null;
-        if (sessionId !== activeSpeakSessionId) {
-          resolve({ ok: false, reason: 'aborted' });
-          return;
-        }
-        const spoke = speakWithPhoneSynth(clean, loadedVoices, sessionId);
-        resolve(spoke ? { ok: true } : { ok: false, reason: 'tts_error' });
-      }, 30);
+  const attempts: SpeakAttemptConfig[] = [];
+  if (selectedVoice) {
+    attempts.push({
+      voice: selectedVoice,
+      lang: selectedVoice.lang || 'en-GB',
+      pitch: explicitMale ? 0.94 : 0.86,
     });
   }
+  attempts.push({ voice: null, lang: 'en-GB', pitch: 0.9 });
+  attempts.push({ voice: null, lang: '', pitch: 0.92 });
 
-  const spoke = speakWithPhoneSynth(clean, loadedVoices, sessionId);
-  return spoke ? { ok: true } : { ok: false, reason: 'tts_error' };
+  return new Promise((resolve) => {
+    if (wasActive) {
+      // Android Chrome needs ~40ms after synth.cancel() before accepting the next utterance
+      activeSpeakDelayTimer = window.setTimeout(() => {
+        activeSpeakDelayTimer = null;
+        runSpeakAttempt(clean, attempts, 0, sessionId, resolve);
+      }, 40);
+      return;
+    }
+
+    // Call synchronously inside user tap gesture when queue is idle
+    runSpeakAttempt(clean, attempts, 0, sessionId, resolve);
+  });
 }

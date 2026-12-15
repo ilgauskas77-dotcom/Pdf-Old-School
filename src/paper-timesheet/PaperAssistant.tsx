@@ -2427,19 +2427,17 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  const next = !voiceReplyEnabled;
-                  setVoiceReplyEnabled(next);
-                  saveDenzelVoiceReplyEnabled(next);
-                  if (!next) {
-                    cancelDenzelSpeech();
-                  } else if (resultToast?.reply) {
+                  if (!voiceReplyEnabled) {
+                    setVoiceReplyEnabled(true);
+                    saveDenzelVoiceReplyEnabled(true);
+                  }
+                  if (resultToast?.reply) {
                     unlockDenzelPlaybackAudio({ primeSpeech: false });
                     speakDenzelReply(resultToast.reply, true);
                   }
                 }}
-                title={voiceReplyEnabled ? 'Mute Denzel voice' : 'Unmute Denzel voice'}
-                aria-label={voiceReplyEnabled ? 'Mute Denzel voice' : 'Listen (voice muted)'}
-                aria-pressed={voiceReplyEnabled}
+                title={voiceReplyEnabled ? 'Listen to Denzel' : 'Unmute and listen to Denzel'}
+                aria-label={voiceReplyEnabled ? 'Listen to Denzel' : 'Unmute and listen'}
                 className={`min-h-[28px] px-2 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors ${
                   resultToast.isChat
                     ? voiceReplyEnabled
@@ -2462,6 +2460,25 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                   </>
                 )}
               </button>
+              {voiceReplyEnabled && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVoiceReplyEnabled(false);
+                    saveDenzelVoiceReplyEnabled(false);
+                    cancelDenzelSpeech();
+                  }}
+                  title="Mute Denzel voice"
+                  aria-label="Mute Denzel voice"
+                  className={`min-h-[28px] min-w-[28px] rounded-lg border inline-flex items-center justify-center cursor-pointer transition-colors ${
+                    resultToast.isChat
+                      ? 'border-white/20 bg-white/5 text-white/75 hover:bg-white/15 hover:text-white'
+                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-slate-500 hover:text-slate-800 dark:text-slate-300 dark:hover:text-white'
+                  }`}
+                >
+                  <VolumeX className="w-3.5 h-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {

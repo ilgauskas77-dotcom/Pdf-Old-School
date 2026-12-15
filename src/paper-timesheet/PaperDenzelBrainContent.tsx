@@ -196,7 +196,9 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
                 Denzel Voice Reply (TTS)
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                {voiceReplyEnabled ? 'Speaks aloud in Brummie voice' : 'Muted — silent toast only'}
+                {voiceReplyEnabled
+                  ? 'Speaks aloud via phone voice (instant, no limit)'
+                  : 'Muted — silent toast only'}
               </p>
             </div>
           </div>
@@ -210,14 +212,14 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
               if (!next) {
                 stopDenzelSpeech();
               } else {
-                unlockDenzelPlaybackAudio();
+                unlockDenzelPlaybackAudio({ primeSpeech: false });
                 void playDenzelSpeech("Alright bab! Denzel's on the line, proper sorted!").then(
                   (res) => {
                     if (!res.ok) {
-                      if (res.reason === 'quota_exceeded') {
-                        setVoiceHint('Brummie voice hit the daily Gemini free limit — wait or add a billing key.');
-                      } else if (res.reason === 'missing_key') {
-                        setVoiceHint('Brummie voice requires GEMINI_API_KEY configured on the server.');
+                      if (res.reason === 'unsupported') {
+                        setVoiceHint('Phone voice is not supported in this browser.');
+                      } else if (res.reason === 'tts_error') {
+                        setVoiceHint('Could not play phone voice — check device volume.');
                       }
                     }
                   }

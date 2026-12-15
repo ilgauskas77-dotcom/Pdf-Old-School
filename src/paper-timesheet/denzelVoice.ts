@@ -1,22 +1,231 @@
 let playbackCtx: AudioContext | null = null;
-let activeSource: AudioBufferSourceNode | null = null;
-let activeHtmlAudio: HTMLAudioElement | null = null;
-let activeTtsAbort: AbortController | null = null;
+let activeUtterance: SpeechSynthesisUtterance | null = null;
+let activeSpeakDelayTimer: number | null = null;
+let activeSpeakSessionId = 0;
+let lockedVoiceURI: string | null = null;
+let voicesWarmedUp = false;
 
-const MAX_CACHE_ENTRIES = 24;
-const ttsWavCache = new Map<string, string>();
-const PERSISTENT_CACHE_NAME = 'denzel-brummie-tts-v1';
-
-export type DenzelTtsFailureReason =
-  | 'quota_exceeded'
-  | 'missing_key'
-  | 'offline'
-  | 'tts_error'
-  | 'aborted';
+export type DenzelTtsFailureReason = 'unsupported' | 'tts_error' | 'aborted';
 
 export interface DenzelSpeechResult {
   ok: boolean;
   reason?: DenzelTtsFailureReason;
+}
+
+const KNOWN_MALE_UK_PATTERNS = [
+  'google uk english male',
+  'en-gb-x-gbd',
+  'en-gb-x-rjs',
+  'en-gb-x-gbb',
+  'daniel',
+  'arthur',
+  'oliver',
+  'jamie',
+  'ryan',
+  'george',
+  'thomas',
+  'alfie',
+  'elliot',
+  'ethan',
+  'noah',
+  'malcolm',
+  'ollie',
+];
+
+const KNOWN_MALE_ENGLISH_PATTERNS = [
+  ...KNOWN_MALE_UK_PATTERNS,
+  'en-us-x-iol',
+  'en-us-x-iom',
+  'en-au-x-aub',
+  'en-au-x-aud',
+  'aaron',
+  'alex',
+  'fred',
+  'david',
+  'mark',
+  'guy',
+  'christopher',
+  'eric',
+  'jacob',
+  'steffan',
+  'liam',
+  'william',
+  'james',
+  'gordon',
+  'connor',
+  'lee',
+  'rishi',
+  'male',
+];
+
+const KNOWN_FEMALE_OR_NOVELTY_PATTERNS = [
+  'female',
+  'en-gb-x-gba',
+  'en-gb-x-gbc',
+  'en-gb-x-fis',
+  'en-us-x-sfg',
+  'en-us-x-tpd',
+  'en-us-x-iob',
+  'en-us-x-ioc',
+  'en-us-x-iog',
+  'en-au-x-aua',
+  'en-au-x-auc',
+  'kate',
+  'serena',
+  'martha',
+  'stephanie',
+  'libby',
+  'sonia',
+  'hazel',
+  'susan',
+  'maisie',
+  'mia',
+  'bella',
+  'hollie',
+  'fiona',
+  'moira',
+  'tessa',
+  'karen',
+  'samantha',
+  'victoria',
+  'zoe',
+  'ava',
+  'allison',
+  'alice',
+  'anna',
+  'amelie',
+  'nicky',
+  'ellen',
+  'sara',
+  'laura',
+  'emma',
+  'claire',
+  'kathy',
+  'joanna',
+  'kimberly',
+  'kendra',
+  'salli',
+  'ivy',
+  'grandma',
+  'grandpa',
+  'flo',
+  'reed',
+  'rocko',
+  'sandy',
+  'shelley',
+  'albert',
+  'bad news',
+  'bahh',
+  'bells',
+  'boing',
+  'bubbles',
+  'cellos',
+  'good news',
+  'jester',
+  'organ',
+  'superstar',
+  'trinoids',
+  'whisper',
+  'wobble',
+  'zarvox',
+];
+
+function containsPattern(haystack: string, patterns: readonly string[]): boolean {
+  for (const p of patterns) {
+    if (p.includes('-') || p.includes(' ')) {
+      if (haystack.includes(p)) return true;
+    } else {
+      const escaped = p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp(`\\b${escaped}\\b`, 'i').test(haystack)) return true;
+    }
+  }
+  return false;
+}
+
+function isExplicitMaleVoice(voice: SpeechSynthesisVoice): boolean {
+  const meta = `${voice.name} ${voice.voiceURI}`.toLowerCase();
+  if (containsPattern(meta, KNOWN_FEMALE_OR_NOVELTY_PATTERNS)) return false;
+  return containsPattern(meta, KNOWN_MALE_ENGLISH_PATTERNS);
+}
+
+function scorePhoneVoice(voice: SpeechSynthesisVoice): number {
+  const lang = (voice.lang || '').toLowerCase();
+  if (!lang.startsWith('en')) return -10000;
+
+  const meta = `${voice.name} ${voice.voiceURI}`.toLowerCase();
+  const isUk = lang === 'en-gb' || lang === 'en_gb' || lang.startsWith('en-gb');
+  const isFemaleOrNovelty = containsPattern(meta, KNOWN_FEMALE_OR_NOVELTY_PATTERNS);
+  const isMaleUk = containsPattern(meta, KNOWN_MALE_UK_PATTERNS);
+  const isMaleAny = containsPattern(meta, KNOWN_MALE_ENGLISH_PATTERNS);
+
+  if (isFemaleOrNovelty) {
+    return isUk ? -500 : -900;
+  }
+
+  let score = 0;
+  if (isUk && isMaleUk) {
+    score = 1000;
+    if (meta.includes('daniel')) score += 60;
+    else if (meta.includes('google uk english male') || meta.includes('gbd')) score += 55;
+    else if (meta.includes('arthur') || meta.includes('oliver') || meta.includes('ryan')) score += 50;
+  } else if (isMaleAny) {
+    score = 650;
+    if (lang.startsWith('en-au') || lang.startsWith('en-ie') || lang.startsWith('en-nz')) {
+      score += 40;
+    }
+  } else if (isUk) {
+    score = 350;
+  } else {
+    score = 120;
+  }
+
+  if (voice.localService) score += 25;
+  if (meta.includes('enhanced') || meta.includes('premium') || meta.includes('natural')) score += 15;
+  return score;
+}
+
+function warmUpVoices(): SpeechSynthesisVoice[] {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
+  const synth = window.speechSynthesis;
+  if (!voicesWarmedUp && typeof synth.addEventListener === 'function') {
+    voicesWarmedUp = true;
+    synth.addEventListener('voiceschanged', () => {
+      const loaded = synth.getVoices();
+      if (loaded.length > 0 && !lockedVoiceURI) {
+        pickLockedDenzelVoice(loaded);
+      }
+    });
+  }
+  return synth.getVoices();
+}
+
+function pickLockedDenzelVoice(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice | null {
+  if (!voices.length) return null;
+
+  if (lockedVoiceURI) {
+    const existing = voices.find((v) => v.voiceURI === lockedVoiceURI);
+    if (existing) {
+      // Only upgrade if the previously locked voice wasn't explicit UK male and voices finished loading a real UK male
+      if (scorePhoneVoice(existing) >= 1000) return existing;
+    }
+  }
+
+  let best: SpeechSynthesisVoice | null = null;
+  let bestScore = -Infinity;
+  for (const voice of voices) {
+    const sc = scorePhoneVoice(voice);
+    if (sc > bestScore) {
+      bestScore = sc;
+      best = voice;
+    }
+  }
+
+  if (best && bestScore > 0) {
+    lockedVoiceURI = best.voiceURI;
+    return best;
+  }
+
+  return best;
 }
 
 export function setIosAudioSessionType(type: 'playback' | 'play-and-record' | 'auto'): void {
@@ -47,9 +256,10 @@ function getPlaybackAudioContext(): AudioContext | null {
   }
 }
 
-export function unlockDenzelPlaybackAudio(): void {
+export function unlockDenzelPlaybackAudio(options: { primeSpeech?: boolean } = {}): void {
   if (typeof window === 'undefined') return;
   setIosAudioSessionType('playback');
+  warmUpVoices();
 
   const ctx = getPlaybackAudioContext();
   if (ctx) {
@@ -59,7 +269,6 @@ export function unlockDenzelPlaybackAudio(): void {
           // ignore before user gesture
         });
       }
-      // Play a 1-sample silent buffer inside the synchronous user tap to unlock WebAudio on iOS Safari
       const silentBuf = ctx.createBuffer(1, 1, 22050);
       const src = ctx.createBufferSource();
       src.buffer = silentBuf;
@@ -69,32 +278,33 @@ export function unlockDenzelPlaybackAudio(): void {
       // ignore WebAudio unlock error
     }
   }
+
+  if (options.primeSpeech !== false && 'speechSynthesis' in window) {
+    try {
+      const synth = window.speechSynthesis;
+      if (synth.paused) {
+        synth.resume();
+      }
+      if (!synth.speaking && !synth.pending) {
+        const silentUtter = new SpeechSynthesisUtterance(' ');
+        silentUtter.volume = 0;
+        silentUtter.rate = 10;
+        silentUtter.lang = 'en-GB';
+        synth.speak(silentUtter);
+      }
+    } catch {
+      // ignore speechSynthesis unlock errors
+    }
+  }
 }
 
 export function stopDenzelSpeech(): void {
-  if (activeTtsAbort) {
-    activeTtsAbort.abort();
-    activeTtsAbort = null;
+  activeSpeakSessionId += 1;
+  if (activeSpeakDelayTimer !== null) {
+    window.clearTimeout(activeSpeakDelayTimer);
+    activeSpeakDelayTimer = null;
   }
-  if (activeSource) {
-    try {
-      activeSource.onended = null;
-      activeSource.stop();
-      activeSource.disconnect();
-    } catch {
-      // ignore
-    }
-    activeSource = null;
-  }
-  if (activeHtmlAudio) {
-    try {
-      activeHtmlAudio.pause();
-      activeHtmlAudio.src = '';
-    } catch {
-      // ignore
-    }
-    activeHtmlAudio = null;
-  }
+  activeUtterance = null;
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
       const synth = window.speechSynthesis;
@@ -107,177 +317,123 @@ export function stopDenzelSpeech(): void {
   }
 }
 
-function hashTextKey(text: string): string {
-  let h1 = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) {
-    h1 ^= text.charCodeAt(i);
-    h1 = Math.imul(h1, 0x01000193);
+function waitForPhoneVoices(timeoutMs = 250): Promise<SpeechSynthesisVoice[]> {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    return Promise.resolve([]);
   }
-  return (h1 >>> 0).toString(36);
-}
+  const synth = window.speechSynthesis;
+  const initial = synth.getVoices();
+  if (initial.length > 0) return Promise.resolve(initial);
 
-async function readPersistentWavCache(cacheKey: string): Promise<string | null> {
-  if (typeof window === 'undefined' || !('caches' in window)) return null;
-  try {
-    const cache = await window.caches.open(PERSISTENT_CACHE_NAME);
-    const reqUrl = `${window.location.origin}/__denzel_tts__/${hashTextKey(cacheKey)}`;
-    const matched = await cache.match(reqUrl);
-    if (!matched) return null;
-    const base64 = await matched.text();
-    return base64.length > 64 ? base64 : null;
-  } catch {
-    return null;
-  }
-}
-
-async function writePersistentWavCache(cacheKey: string, base64: string): Promise<void> {
-  if (typeof window === 'undefined' || !('caches' in window)) return;
-  try {
-    const cache = await window.caches.open(PERSISTENT_CACHE_NAME);
-    const reqUrl = `${window.location.origin}/__denzel_tts__/${hashTextKey(cacheKey)}`;
-    await cache.put(
-      reqUrl,
-      new Response(base64, {
-        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-      })
-    );
-  } catch {
-    // ignore storage quota errors
-  }
-}
-
-function rememberMemoryWav(cacheKey: string, base64: string): void {
-  if (ttsWavCache.size >= MAX_CACHE_ENTRIES) {
-    const oldestKey = ttsWavCache.keys().next().value;
-    if (typeof oldestKey === 'string') ttsWavCache.delete(oldestKey);
-  }
-  ttsWavCache.set(cacheKey, base64);
-}
-
-function base64ToArrayBuffer(base64: string): ArrayBuffer {
-  const clean = base64.replace(/^data:[^;]+;base64,/i, '').trim();
-  const binary = atob(clean);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes.buffer;
-}
-
-async function playWavBase64(base64: string): Promise<boolean> {
-  if (typeof window === 'undefined') return false;
-  setIosAudioSessionType('playback');
-
-  const ctx = getPlaybackAudioContext();
-  if (ctx) {
-    try {
-      if (ctx.state === 'suspended') {
-        await ctx.resume();
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      if (typeof synth.removeEventListener === 'function') {
+        synth.removeEventListener('voiceschanged', onVoicesChanged);
       }
-      const arr = base64ToArrayBuffer(base64);
-      const audioBuffer = await ctx.decodeAudioData(arr);
-      const source = ctx.createBufferSource();
-      source.buffer = audioBuffer;
-      source.connect(ctx.destination);
-      activeSource = source;
-      source.onended = () => {
-        if (activeSource === source) activeSource = null;
-      };
-      source.start(0);
-      return true;
-    } catch {
-      // fall through to HTMLAudioElement playback
+      resolve(synth.getVoices());
+    };
+    const onVoicesChanged = () => {
+      if (synth.getVoices().length > 0) {
+        finish();
+      }
+    };
+    const timer = window.setTimeout(finish, timeoutMs);
+    if (typeof synth.addEventListener === 'function') {
+      synth.addEventListener('voiceschanged', onVoicesChanged);
     }
+  });
+}
+
+function formatSpeechText(rawText: string): string {
+  return rawText
+    .replace(/[*_`~]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 320);
+}
+
+function speakWithPhoneSynth(cleanText: string, voices: SpeechSynthesisVoice[], sessionId: number): boolean {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return false;
+  if (sessionId !== activeSpeakSessionId) return false;
+
+  const synth = window.speechSynthesis;
+  const selectedVoice = pickLockedDenzelVoice(voices);
+  const utter = new SpeechSynthesisUtterance(cleanText);
+  if (selectedVoice) {
+    utter.voice = selectedVoice;
+    utter.lang = selectedVoice.lang || 'en-GB';
+  } else {
+    utter.lang = 'en-GB';
   }
 
+  // Slightly brisk builder pace + masculine pitch (slightly deeper if device lacks an explicit male voice)
+  const explicitMale = selectedVoice ? isExplicitMaleVoice(selectedVoice) : false;
+  utter.rate = 1.05;
+  utter.pitch = explicitMale ? 0.94 : 0.84;
+  utter.volume = 1;
+
+  activeUtterance = utter;
+  utter.onend = () => {
+    if (activeUtterance === utter) activeUtterance = null;
+  };
+  utter.onerror = () => {
+    if (activeUtterance === utter) activeUtterance = null;
+  };
+
   try {
-    const audio = new Audio(`data:audio/wav;base64,${base64}`);
-    audio.volume = 1;
-    activeHtmlAudio = audio;
-    audio.onended = () => {
-      if (activeHtmlAudio === audio) activeHtmlAudio = null;
-    };
-    await audio.play();
+    if (synth.paused) {
+      synth.resume();
+    }
+    synth.speak(utter);
     return true;
   } catch {
+    if (activeUtterance === utter) activeUtterance = null;
     return false;
   }
 }
 
-export async function playDenzelSpeech(
-  rawText: string,
-  options: { allowApi?: boolean } = {}
-): Promise<DenzelSpeechResult> {
-  if (typeof window === 'undefined') return { ok: false, reason: 'tts_error' };
-  const clean = rawText
-    .replace(/[*_`~]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 260);
+export async function playDenzelSpeech(rawText: string): Promise<DenzelSpeechResult> {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    return { ok: false, reason: 'unsupported' };
+  }
+  const clean = formatSpeechText(rawText);
   if (!clean) return { ok: false, reason: 'tts_error' };
 
-  const allowApi = options.allowApi !== false;
+  const synth = window.speechSynthesis;
+  const wasActive = synth.speaking || synth.pending;
 
   stopDenzelSpeech();
+  const sessionId = activeSpeakSessionId;
   setIosAudioSessionType('playback');
 
-  const cacheKey = `brummie-fenrir-v2:${clean.toLowerCase()}`;
-  const cachedBase64 = ttsWavCache.get(cacheKey);
-  if (cachedBase64) {
-    const played = await playWavBase64(cachedBase64);
-    if (played) return { ok: true };
+  const voices = warmUpVoices();
+  if (voices.length > 0 && !wasActive) {
+    const spoke = speakWithPhoneSynth(clean, voices, sessionId);
+    return spoke ? { ok: true } : { ok: false, reason: 'tts_error' };
   }
 
-  const persistentBase64 = await readPersistentWavCache(cacheKey);
-  if (persistentBase64) {
-    rememberMemoryWav(cacheKey, persistentBase64);
-    const played = await playWavBase64(persistentBase64);
-    if (played) return { ok: true };
-  }
+  // Either wait briefly for cold-start voice list, or give Android Chrome 30ms to settle after synth.cancel()
+  const loadedVoices = voices.length > 0 ? voices : await waitForPhoneVoices(260);
+  if (sessionId !== activeSpeakSessionId) return { ok: false, reason: 'aborted' };
 
-  if (!allowApi) {
-    return { ok: false, reason: 'tts_error' };
-  }
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    return { ok: false, reason: 'offline' };
-  }
-
-  const controller = new AbortController();
-  activeTtsAbort = controller;
-  const timeoutId = window.setTimeout(() => controller.abort(), 12000);
-  try {
-    const res = await fetch('/api/assistant/tts', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({ text: clean }),
+  if (wasActive) {
+    return new Promise((resolve) => {
+      activeSpeakDelayTimer = window.setTimeout(() => {
+        activeSpeakDelayTimer = null;
+        if (sessionId !== activeSpeakSessionId) {
+          resolve({ ok: false, reason: 'aborted' });
+          return;
+        }
+        const spoke = speakWithPhoneSynth(clean, loadedVoices, sessionId);
+        resolve(spoke ? { ok: true } : { ok: false, reason: 'tts_error' });
+      }, 30);
     });
-    if (controller.signal.aborted) return { ok: false, reason: 'aborted' };
-
-    const data = (await res.json().catch(() => ({}))) as {
-      audioBase64?: string | null;
-      reason?: DenzelTtsFailureReason | null;
-    };
-    if (controller.signal.aborted) return { ok: false, reason: 'aborted' };
-
-    if (res.ok && typeof data.audioBase64 === 'string' && data.audioBase64.length > 64) {
-      rememberMemoryWav(cacheKey, data.audioBase64);
-      void writePersistentWavCache(cacheKey, data.audioBase64);
-      const played = await playWavBase64(data.audioBase64);
-      return played ? { ok: true } : { ok: false, reason: 'tts_error' };
-    }
-
-    return {
-      ok: false,
-      reason: data.reason || 'tts_error',
-    };
-  } catch {
-    if (controller.signal.aborted) return { ok: false, reason: 'aborted' };
-    return { ok: false, reason: 'tts_error' };
-  } finally {
-    window.clearTimeout(timeoutId);
-    if (activeTtsAbort === controller) {
-      activeTtsAbort = null;
-    }
   }
+
+  const spoke = speakWithPhoneSynth(clean, loadedVoices, sessionId);
+  return spoke ? { ok: true } : { ok: false, reason: 'tts_error' };
 }

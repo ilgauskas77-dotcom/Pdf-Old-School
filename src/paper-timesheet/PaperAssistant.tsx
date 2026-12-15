@@ -1164,12 +1164,10 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
     setVoiceNotice('');
     void playDenzelSpeech(rawText).then((res) => {
       if (!res.ok && directTap) {
-        if (res.reason === 'quota_exceeded') {
-          setVoiceNotice('Brummie voice hit the daily Gemini free limit — try later or use a billing key.');
-        } else if (res.reason === 'missing_key') {
-          setVoiceNotice('Brummie voice needs GEMINI_API_KEY configured on the server.');
-        } else if (res.reason === 'offline') {
-          setVoiceNotice('Brummie voice needs signal (offline right now).');
+        if (res.reason === 'unsupported') {
+          setVoiceNotice('Phone voice is not supported in this browser.');
+        } else if (res.reason === 'tts_error') {
+          setVoiceNotice('Could not play phone voice — check device volume or silent mode.');
         }
       }
     });
@@ -2435,7 +2433,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                   if (!next) {
                     cancelDenzelSpeech();
                   } else if (resultToast?.reply) {
-                    unlockDenzelPlaybackAudio();
+                    unlockDenzelPlaybackAudio({ primeSpeech: false });
                     speakDenzelReply(resultToast.reply, true);
                   }
                 }}

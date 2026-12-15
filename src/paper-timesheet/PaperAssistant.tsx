@@ -7,7 +7,6 @@ import {
   Eye,
   GraduationCap,
   Keyboard,
-  Loader2,
   MessageCircle,
   Mic,
   RefreshCw,
@@ -893,7 +892,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const [cooldownSeconds, setCooldownSeconds] = useState(0);
   const [resultToast, setResultToast] = useState<ResultToastState | null>(null);
   const [memory, setMemory] = useState<string[]>(() => loadDenzelMemoryList());
-  const [isListenLoading, setIsListenLoading] = useState(false);
   const [offlineQueue, setOfflineQueue] = useState<QueuedDenzelCommand[]>(() =>
     loadDenzelOfflineQueue()
   );
@@ -1094,14 +1092,18 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
       mediaStreamRef.current = null;
     }
     mediaRecorderRef.current = null;
-    // Release mic PlayAndRecord AudioContext hold so iOS plays TTS cleanly out of main speaker
-    if (audioCtxRef.current && audioCtxRef.current.state === 'running') {
-      try {
-        void audioCtxRef.current.suspend().catch(() => {
+    // Fully close mic AudioContext so iOS/Android immediately release play-and-record routing back to speaker
+    if (audioCtxRef.current) {
+      const ctxToClose = audioCtxRef.current;
+      audioCtxRef.current = null;
+      if (ctxToClose.state !== 'closed') {
+        try {
+          void ctxToClose.close().catch(() => {
+            // ignore
+          });
+        } catch {
           // ignore
-        });
-      } catch {
-        // ignore
+        }
       }
     }
     setIosAudioSessionType('playback');
@@ -1149,32 +1151,26 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   };
 
   const cancelDenzelSpeech = () => {
-    setIsListenLoading(false);
     stopDenzelSpeech();
   };
 
   const speakDenzelReply = (rawText: string) => {
     setVoiceNotice('');
-    setIsListenLoading(true);
-    void playDenzelSpeech(rawText)
-      .then((res) => {
-        if (!res.ok) {
-          if (res.reason === 'quota_exceeded') {
-            setVoiceNotice('Voice hit the daily free limit — try again later.');
-          } else if (res.reason === 'groq_terms_required') {
-            setVoiceNotice('Accept Groq Orpheus terms in console.groq.com to enable backup voice.');
-          } else if (res.reason === 'missing_key') {
-            setVoiceNotice('Voice requires GEMINI_API_KEY or GROQ_API_KEY on the server.');
-          } else if (res.reason === 'offline') {
-            setVoiceNotice('Voice needs signal (offline right now).');
-          } else if (res.reason === 'tts_error') {
-            setVoiceNotice('Could not play voice — check device volume.');
-          }
+    void playDenzelSpeech(rawText).then((res) => {
+      if (!res.ok) {
+        if (res.reason === 'unsupported') {
+          setVoiceNotice('Phone voice is not supported in this browser.');
+        } else if (res.reason === 'blocked_iframe') {
+          setVoiceNotice(
+            'Phone voice is blocked inside preview frame — open timesheet.ilgo.fun directly and check phone silent switch.'
+          );
+        } else if (res.reason === 'tts_error') {
+          setVoiceNotice(
+            'Phone voice stayed silent — turn off phone Silent switch, check media volume, and try again.'
+          );
         }
-      })
-      .finally(() => {
-        setIsListenLoading(false);
-      });
+      }
+    });
   };
 
   useEffect(() => {
@@ -1322,7 +1318,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const showToast = (nextToast: ResultToastState, autoDismissMs?: number) => {
     clearTimers();
     setVoiceNotice('');
-    setIsListenLoading(false);
     setFixOpen(false);
     setFixSavedMsg('');
     setFixWrong(nextToast.defaultWrongHint || nextToast.transcript || '');
@@ -2415,7 +2410,6 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
             <div className="flex items-center gap-1 shrink-0 -mt-0.5 -mr-1">
               <button
                 type="button"
-                disabled={isListenLoading}
                 onClick={() => {
                   if (!resultToast?.reply) return;
                   unlockDenzelPlaybackAudio();
@@ -2423,14 +2417,13 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
                 }}
                 title="Listen to Denzel"
                 aria-label="Listen to Denzel"
-                className={`min-h-[28px] px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-75 ${
+                className={`min-h-[28px] px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center justify-center cursor-pointer transition-colors ${
                   resultToast.isChat
                     ? 'border-white/25 bg-white/10 text-white hover:bg-white/20'
                     : 'border-slate-300 dark:border-slate-600 bg-slate-100/90 dark:bg-slate-800 text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-slate-700'
                 }`}
               >
-                {isListenLoading && <Loader2 className="w-3 h-3 animate-spin shrink-0" />}
-                <span>{isListenLoading ? 'Loading...' : 'Listen'}</span>
+                <span>Listen</span>
               </button>
               <button
                 type="button"

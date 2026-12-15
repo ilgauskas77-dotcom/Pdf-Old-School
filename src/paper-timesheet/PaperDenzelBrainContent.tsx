@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import {
   Brain,
   CheckCircle2,
-  Loader2,
   MessageSquareOff,
   Plus,
   Sparkles,
@@ -54,7 +53,6 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
   const [confirmApplyTplId, setConfirmApplyTplId] = useState<string | null>(null);
   const [applyFeedback, setApplyFeedback] = useState('');
   const [voiceHint, setVoiceHint] = useState('');
-  const [isTestingVoice, setIsTestingVoice] = useState(false);
 
   const syncFromStorage = () => {
     setMemory(loadDenzelMemoryList());
@@ -175,7 +173,7 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
         )}
       </div>
 
-      {/* Denzel Voice (Listen-only on tap) */}
+      {/* Denzel Voice (Phone voice, Listen-only on tap) */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/40 px-3 py-2 space-y-1">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
@@ -183,38 +181,35 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
               Denzel Voice
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-              Plays only when you tap Listen on a reply
+              Phone voice · plays only when you tap Listen
             </p>
           </div>
           <button
             type="button"
-            disabled={isTestingVoice}
             onClick={() => {
               setVoiceHint('');
-              setIsTestingVoice(true);
               unlockDenzelPlaybackAudio();
-              void playDenzelSpeech("Alright bab! Denzel's on the line, proper sorted!")
-                .then((res) => {
+              void playDenzelSpeech("Alright bab! Denzel's on the line, proper sorted!").then(
+                (res) => {
                   if (!res.ok) {
-                    if (res.reason === 'quota_exceeded') {
-                      setVoiceHint('Voice hit the daily free limit — try again later.');
-                    } else if (res.reason === 'groq_terms_required') {
-                      setVoiceHint('Accept Groq Orpheus terms in console.groq.com for backup voice.');
-                    } else if (res.reason === 'missing_key') {
-                      setVoiceHint('Voice requires GEMINI_API_KEY or GROQ_API_KEY on the server.');
+                    if (res.reason === 'unsupported') {
+                      setVoiceHint('Phone voice is not supported in this browser.');
+                    } else if (res.reason === 'blocked_iframe') {
+                      setVoiceHint(
+                        'Phone voice is blocked inside preview frame — open timesheet.ilgo.fun directly.'
+                      );
                     } else if (res.reason === 'tts_error') {
-                      setVoiceHint('Could not play voice — check device volume.');
+                      setVoiceHint(
+                        'Phone voice stayed silent — check phone Silent switch and media volume.'
+                      );
                     }
                   }
-                })
-                .finally(() => {
-                  setIsTestingVoice(false);
-                });
+                }
+              );
             }}
-            className="min-h-[32px] px-3 rounded-lg bg-[#162d4b] hover:bg-[#1e3d66] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-70 transition-colors"
+            className="min-h-[32px] px-3 rounded-lg bg-[#162d4b] hover:bg-[#1e3d66] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 text-[11px] font-extrabold inline-flex items-center justify-center cursor-pointer shrink-0 transition-colors"
           >
-            {isTestingVoice && <Loader2 className="w-3 h-3 animate-spin" />}
-            <span>{isTestingVoice ? 'Loading...' : 'Listen'}</span>
+            <span>Listen</span>
           </button>
         </div>
         {voiceHint && (

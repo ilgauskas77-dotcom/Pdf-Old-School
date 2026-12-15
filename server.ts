@@ -31,23 +31,6 @@ function getAi(): GoogleGenAI | null {
   return cachedAi;
 }
 
-let cachedTtsAi: GoogleGenAI | null = null;
-function getTtsAi(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) return null;
-  if (!cachedTtsAi) {
-    cachedTtsAi = new GoogleGenAI({
-      apiKey,
-      apiVersion: 'v1beta',
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
-  }
-  return cachedTtsAi;
-}
 
 interface IncomingDayRow {
   start?: string;
@@ -1538,152 +1521,10 @@ RULES:
     }
   });
 
-  const ttsAudioCache = new Map<string, string>();
-  const MAX_TTS_AUDIO_CACHE = 40;
-  const DENZEL_BRUMMIE_VOICE_STYLE =
-    'Always use one single consistent character voice: a cheeky, playful, upbeat working-class Birmingham Brummie builder with a strong comedic Midlands accent and lively matey grin in his voice—always light-hearted and funny, never serious, never formal, never posh.';
-
-  const clipForOrpheus = (input: string, maxLen = 184): string => {
-    const clean = input.replace(/\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim();
-    if (clean.length <= maxLen) return clean;
-    const sliced = clean.slice(0, maxLen);
-    const lastSpace = sliced.lastIndexOf(' ');
-    return (lastSpace > 80 ? sliced.slice(0, lastSpace) : sliced).trim();
-  };
-
-  app.post('/api/assistant/tts', async (req, res) => {
-    const ttsAi = getTtsAi();
-    const groqApiKey = process.env.GROQ_API_KEY?.trim() || '';
-    const rawText = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 280) : '';
-    if (!rawText) {
-      res.status(400).json({ error: 'Text is required.' });
-      return;
-    }
-
-    const cacheKey = rawText.toLowerCase();
-    const cached = ttsAudioCache.get(cacheKey);
-    if (cached) {
-      res.json({
-        audioBase64: cached,
-        mimeType: 'audio/wav',
-        reason: null,
-      });
-      return;
-    }
-
-    if (!ttsAi && !groqApiKey) {
-      res.json({ audioBase64: null, reason: 'missing_key' });
-      return;
-    }
-
-    let hitQuota = false;
-    let groqTermsRequired = false;
-
-    if (ttsAi) {
-      const ttsModels = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'] as const;
-      for (const ttsModel of ttsModels) {
-        try {
-          const response = await ttsAi.models.generateContent({
-            model: ttsModel,
-            contents: [
-              {
-                role: 'user',
-                parts: [
-                  {
-                    text: rawText,
-                    speechMetadata: {
-                      style: DENZEL_BRUMMIE_VOICE_STYLE,
-                    },
-                  },
-                ],
-              },
-            ],
-            config: {
-              responseModalities: ['AUDIO'],
-              speechConfig: {
-                voiceConfig: {
-                  prebuiltVoiceConfig: { voiceName: 'Fenrir' },
-                },
-              },
-            },
-          });
-
-          const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-          if (base64Audio) {
-            if (ttsAudioCache.size >= MAX_TTS_AUDIO_CACHE) {
-              const oldestKey = ttsAudioCache.keys().next().value;
-              if (typeof oldestKey === 'string') ttsAudioCache.delete(oldestKey);
-            }
-            ttsAudioCache.set(cacheKey, base64Audio);
-            res.json({
-              audioBase64: base64Audio,
-              mimeType: 'audio/wav',
-              reason: null,
-            });
-            return;
-          }
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          if (/429|RESOURCE_EXHAUSTED|quota/i.test(msg)) {
-            hitQuota = true;
-          }
-          console.warn(`TTS (${ttsModel}) unavailable:`, msg);
-        }
-      }
-    }
-
-    // Fallback to Groq Orpheus English male TTS (100 req/day free tier) when Gemini TTS is unavailable/exhausted
-    if (groqApiKey) {
-      try {
-        const orpheusText = `[cheerful] ${clipForOrpheus(rawText)}`;
-        const groqResp = await fetch('https://api.groq.com/openai/v1/audio/speech', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${groqApiKey}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            model: 'canopylabs/orpheus-v1-english',
-            voice: 'daniel',
-            input: orpheusText,
-            response_format: 'wav',
-          }),
-        });
-
-        if (groqResp.ok) {
-          const buf = Buffer.from(await groqResp.arrayBuffer());
-          if (buf.length > 64) {
-            const base64Audio = buf.toString('base64');
-            if (ttsAudioCache.size >= MAX_TTS_AUDIO_CACHE) {
-              const oldestKey = ttsAudioCache.keys().next().value;
-              if (typeof oldestKey === 'string') ttsAudioCache.delete(oldestKey);
-            }
-            ttsAudioCache.set(cacheKey, base64Audio);
-            res.json({
-              audioBase64: base64Audio,
-              mimeType: 'audio/wav',
-              reason: null,
-            });
-            return;
-          }
-        } else {
-          const errText = await groqResp.text().catch(() => '');
-          if (groqResp.status === 429) hitQuota = true;
-          if (/terms|accept/i.test(errText)) groqTermsRequired = true;
-          console.warn(`TTS (Groq Orpheus) unavailable (${groqResp.status}):`, errText.slice(0, 200));
-        }
-      } catch (err) {
-        console.warn('TTS (Groq Orpheus) error:', err instanceof Error ? err.message : String(err));
-      }
-    }
-
+  app.post('/api/assistant/tts', (_req, res) => {
     res.json({
       audioBase64: null,
-      reason: groqTermsRequired
-        ? 'groq_terms_required'
-        : hitQuota
-          ? 'quota_exceeded'
-          : 'tts_error',
+      reason: 'disabled',
     });
   });
 

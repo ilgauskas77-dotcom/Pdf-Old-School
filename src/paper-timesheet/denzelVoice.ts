@@ -2,11 +2,22 @@ let playbackCtx: AudioContext | null = null;
 let activeSource: AudioBufferSourceNode | null = null;
 let activeHtmlAudio: HTMLAudioElement | null = null;
 let activeTtsAbort: AbortController | null = null;
-let activeUtterance: SpeechSynthesisUtterance | null = null;
-let browserDelayTimer: number | null = null;
 
-const MAX_CACHE_ENTRIES = 12;
+const MAX_CACHE_ENTRIES = 24;
 const ttsWavCache = new Map<string, string>();
+const PERSISTENT_CACHE_NAME = 'denzel-brummie-tts-v1';
+
+export type DenzelTtsFailureReason =
+  | 'quota_exceeded'
+  | 'missing_key'
+  | 'offline'
+  | 'tts_error'
+  | 'aborted';
+
+export interface DenzelSpeechResult {
+  ok: boolean;
+  reason?: DenzelTtsFailureReason;
+}
 
 export function setIosAudioSessionType(type: 'playback' | 'play-and-record' | 'auto'): void {
   if (typeof navigator === 'undefined') return;
@@ -58,26 +69,12 @@ export function unlockDenzelPlaybackAudio(): void {
       // ignore WebAudio unlock error
     }
   }
-
-  if ('speechSynthesis' in window) {
-    try {
-      const synth = window.speechSynthesis;
-      synth.resume();
-      synth.getVoices();
-    } catch {
-      // ignore speechSynthesis pre-warm error
-    }
-  }
 }
 
 export function stopDenzelSpeech(): void {
   if (activeTtsAbort) {
     activeTtsAbort.abort();
     activeTtsAbort = null;
-  }
-  if (browserDelayTimer !== null && typeof window !== 'undefined') {
-    window.clearTimeout(browserDelayTimer);
-    browserDelayTimer = null;
   }
   if (activeSource) {
     try {
@@ -98,7 +95,6 @@ export function stopDenzelSpeech(): void {
     }
     activeHtmlAudio = null;
   }
-  activeUtterance = null;
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
       const synth = window.speechSynthesis;
@@ -111,88 +107,51 @@ export function stopDenzelSpeech(): void {
   }
 }
 
-const FEMALE_VOICE_RE =
-  /\b(female|woman|girl|karen|samantha|martha|kate|serena|susan|moira|libby|sonia|hazel|fiona|tessa|victoria|zira|ava|allison|catherine|stephanie|amelie|alice|emma|amy|joanna|salli|kimberly|kendra|ivy|nicole|raveena|aditi)\b|gba|gbc|sfg|tpf/i;
-
-const EXPLICIT_MALE_UK_RE =
-  /gbb|gbd|rjs|\b(male|daniel|arthur|oliver|george|ryan|jamie|alfie|brian|russell|harry|charlie)\b/i;
-
-function pickBestMaleVoice(voices: SpeechSynthesisVoice[]): {
-  voice: SpeechSynthesisVoice | null;
-  isKnownMale: boolean;
-} {
-  if (!voices.length) return { voice: null, isKnownMale: false };
-
-  const nonFemale = voices.filter(
-    (v) => !FEMALE_VOICE_RE.test(`${v.name} ${v.voiceURI}`)
-  );
-
-  const maleUkLocal = nonFemale.find(
-    (v) => v.localService && /^en[-_]GB/i.test(v.lang) && EXPLICIT_MALE_UK_RE.test(`${v.name} ${v.voiceURI}`)
-  );
-  if (maleUkLocal) return { voice: maleUkLocal, isKnownMale: true };
-
-  const maleUkAny = nonFemale.find(
-    (v) => /^en[-_]GB/i.test(v.lang) && EXPLICIT_MALE_UK_RE.test(`${v.name} ${v.voiceURI}`)
-  );
-  if (maleUkAny) return { voice: maleUkAny, isKnownMale: true };
-
-  const maleEnAny = nonFemale.find(
-    (v) => /^en/i.test(v.lang) && EXPLICIT_MALE_UK_RE.test(`${v.name} ${v.voiceURI}`)
-  );
-  if (maleEnAny) return { voice: maleEnAny, isKnownMale: true };
-
-  const ukNonFemale =
-    nonFemale.find((v) => v.localService && /^en[-_]GB/i.test(v.lang)) ||
-    nonFemale.find((v) => /^en[-_]GB/i.test(v.lang));
-  if (ukNonFemale) return { voice: ukNonFemale, isKnownMale: false };
-
-  return { voice: null, isKnownMale: false };
+function hashTextKey(text: string): string {
+  let h1 = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h1 ^= text.charCodeAt(i);
+    h1 = Math.imul(h1, 0x01000193);
+  }
+  return (h1 >>> 0).toString(36);
 }
 
-function speakViaMaleBrowserTts(cleanText: string, directTap: boolean): void {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+async function readPersistentWavCache(cacheKey: string): Promise<string | null> {
+  if (typeof window === 'undefined' || !('caches' in window)) return null;
   try {
-    setIosAudioSessionType('playback');
-    const synth = window.speechSynthesis;
-    const wasBusy = synth.speaking || synth.pending;
-    if (wasBusy) synth.cancel();
-    synth.resume();
-
-    const utter = new SpeechSynthesisUtterance(cleanText);
-    const { voice, isKnownMale } = pickBestMaleVoice(synth.getVoices());
-    if (voice) {
-      utter.voice = voice;
-    }
-    utter.lang = voice?.lang || 'en-GB';
-    utter.volume = 1;
-    utter.rate = 1.0;
-    utter.pitch = isKnownMale ? 0.92 : 0.78;
-
-    activeUtterance = utter;
-    utter.onend = () => {
-      if (activeUtterance === utter) activeUtterance = null;
-    };
-    utter.onerror = () => {
-      if (activeUtterance === utter) activeUtterance = null;
-    };
-
-    if (directTap && !wasBusy) {
-      synth.speak(utter);
-    } else {
-      browserDelayTimer = window.setTimeout(() => {
-        browserDelayTimer = null;
-        try {
-          synth.resume();
-          synth.speak(utter);
-        } catch {
-          // ignore
-        }
-      }, 90);
-    }
+    const cache = await window.caches.open(PERSISTENT_CACHE_NAME);
+    const reqUrl = `${window.location.origin}/__denzel_tts__/${hashTextKey(cacheKey)}`;
+    const matched = await cache.match(reqUrl);
+    if (!matched) return null;
+    const base64 = await matched.text();
+    return base64.length > 64 ? base64 : null;
   } catch {
-    // ignore unsupported browser TTS
+    return null;
   }
+}
+
+async function writePersistentWavCache(cacheKey: string, base64: string): Promise<void> {
+  if (typeof window === 'undefined' || !('caches' in window)) return;
+  try {
+    const cache = await window.caches.open(PERSISTENT_CACHE_NAME);
+    const reqUrl = `${window.location.origin}/__denzel_tts__/${hashTextKey(cacheKey)}`;
+    await cache.put(
+      reqUrl,
+      new Response(base64, {
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      })
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function rememberMemoryWav(cacheKey: string, base64: string): void {
+  if (ttsWavCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = ttsWavCache.keys().next().value;
+    if (typeof oldestKey === 'string') ttsWavCache.delete(oldestKey);
+  }
+  ttsWavCache.set(cacheKey, base64);
 }
 
 function base64ToArrayBuffer(base64: string): ArrayBuffer {
@@ -247,67 +206,78 @@ async function playWavBase64(base64: string): Promise<boolean> {
 
 export async function playDenzelSpeech(
   rawText: string,
-  options: { directTap?: boolean; allowApi?: boolean } = {}
-): Promise<void> {
-  if (typeof window === 'undefined') return;
+  options: { allowApi?: boolean } = {}
+): Promise<DenzelSpeechResult> {
+  if (typeof window === 'undefined') return { ok: false, reason: 'tts_error' };
   const clean = rawText
     .replace(/[*_`~]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 260);
-  if (!clean) return;
+  if (!clean) return { ok: false, reason: 'tts_error' };
 
-  const directTap = Boolean(options.directTap);
   const allowApi = options.allowApi !== false;
 
   stopDenzelSpeech();
   setIosAudioSessionType('playback');
 
-  const cacheKey = clean.toLowerCase();
+  const cacheKey = `brummie-fenrir-v2:${clean.toLowerCase()}`;
   const cachedBase64 = ttsWavCache.get(cacheKey);
   if (cachedBase64) {
     const played = await playWavBase64(cachedBase64);
-    if (played) return;
+    if (played) return { ok: true };
   }
 
-  if (allowApi && (typeof navigator === 'undefined' || navigator.onLine)) {
-    const controller = new AbortController();
-    activeTtsAbort = controller;
-    const timeoutId = window.setTimeout(() => controller.abort(), 9000);
-    try {
-      const res = await fetch('/api/assistant/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({ text: clean }),
-      });
-      if (controller.signal.aborted) return;
+  const persistentBase64 = await readPersistentWavCache(cacheKey);
+  if (persistentBase64) {
+    rememberMemoryWav(cacheKey, persistentBase64);
+    const played = await playWavBase64(persistentBase64);
+    if (played) return { ok: true };
+  }
 
-      if (res.ok) {
-        const data = (await res.json().catch(() => ({}))) as {
-          audioBase64?: string | null;
-          fallback?: boolean;
-        };
-        if (controller.signal.aborted) return;
-        if (typeof data.audioBase64 === 'string' && data.audioBase64.length > 64) {
-          if (ttsWavCache.size >= MAX_CACHE_ENTRIES) {
-            const oldestKey = ttsWavCache.keys().next().value;
-            if (typeof oldestKey === 'string') ttsWavCache.delete(oldestKey);
-          }
-          ttsWavCache.set(cacheKey, data.audioBase64);
-          const played = await playWavBase64(data.audioBase64);
-          if (played) return;
-        }
-      }
-    } catch {
-      if (controller.signal.aborted) return;
-    } finally {
-      window.clearTimeout(timeoutId);
-      if (activeTtsAbort === controller) {
-        activeTtsAbort = null;
-      }
+  if (!allowApi) {
+    return { ok: false, reason: 'tts_error' };
+  }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { ok: false, reason: 'offline' };
+  }
+
+  const controller = new AbortController();
+  activeTtsAbort = controller;
+  const timeoutId = window.setTimeout(() => controller.abort(), 12000);
+  try {
+    const res = await fetch('/api/assistant/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({ text: clean }),
+    });
+    if (controller.signal.aborted) return { ok: false, reason: 'aborted' };
+
+    const data = (await res.json().catch(() => ({}))) as {
+      audioBase64?: string | null;
+      reason?: DenzelTtsFailureReason | null;
+    };
+    if (controller.signal.aborted) return { ok: false, reason: 'aborted' };
+
+    if (res.ok && typeof data.audioBase64 === 'string' && data.audioBase64.length > 64) {
+      rememberMemoryWav(cacheKey, data.audioBase64);
+      void writePersistentWavCache(cacheKey, data.audioBase64);
+      const played = await playWavBase64(data.audioBase64);
+      return played ? { ok: true } : { ok: false, reason: 'tts_error' };
+    }
+
+    return {
+      ok: false,
+      reason: data.reason || 'tts_error',
+    };
+  } catch {
+    if (controller.signal.aborted) return { ok: false, reason: 'aborted' };
+    return { ok: false, reason: 'tts_error' };
+  } finally {
+    window.clearTimeout(timeoutId);
+    if (activeTtsAbort === controller) {
+      activeTtsAbort = null;
     }
   }
-
-  speakViaMaleBrowserTts(clean, directTap);
 }

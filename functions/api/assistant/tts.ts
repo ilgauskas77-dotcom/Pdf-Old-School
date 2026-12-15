@@ -47,10 +47,13 @@ export async function onRequestOptions(): Promise<Response> {
   });
 }
 
+const DENZEL_BRUMMIE_VOICE_STYLE =
+  'Always use one single consistent character voice: a cheeky, playful, upbeat working-class Birmingham Brummie builder with a strong comedic Midlands accent and lively matey grin in his voice—always light-hearted and funny, never serious, never formal, never posh.';
+
 export async function onRequestPost(context: CfPagesContext): Promise<Response> {
   const apiKey = context.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
-    return jsonResponse({ audioBase64: null, fallback: true });
+    return jsonResponse({ audioBase64: null, reason: 'missing_key' });
   }
 
   let body: { text?: unknown };
@@ -65,58 +68,69 @@ export async function onRequestPost(context: CfPagesContext): Promise<Response> 
     return jsonResponse({ error: 'Text is required.' }, 400);
   }
 
-  try {
-    const resp = await fetch(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent',
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify({
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                {
-                  text,
-                  speechMetadata: {
-                    style:
-                      'Male working-class Birmingham Brummie construction worker with authentic Midlands street-slang accent, warm gravelly baritone, cheeky and energetic',
+  const ttsModels = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'] as const;
+  let hitQuota = false;
+
+  for (const ttsModel of ttsModels) {
+    try {
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${ttsModel}:generateContent`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text,
+                    speechMetadata: {
+                      style: DENZEL_BRUMMIE_VOICE_STYLE,
+                    },
                   },
+                ],
+              },
+            ],
+            generationConfig: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName: 'Fenrir' },
                 },
-              ],
-            },
-          ],
-          generationConfig: {
-            responseModalities: ['AUDIO'],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: 'Fenrir' },
               },
             },
-          },
-        }),
+          }),
+        }
+      );
+
+      if (resp.status === 429) {
+        hitQuota = true;
+        continue;
       }
-    );
+      if (!resp.ok) {
+        continue;
+      }
 
-    if (!resp.ok) {
-      return jsonResponse({ audioBase64: null, fallback: true });
+      const data = (await resp.json().catch(() => ({}))) as GeminiTtsResponse;
+      const base64Audio = data.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      if (base64Audio) {
+        return jsonResponse({
+          audioBase64: base64Audio,
+          mimeType: 'audio/wav',
+          reason: null,
+        });
+      }
+    } catch {
+      // try secondary Gemini TTS model
     }
-
-    const data = (await resp.json().catch(() => ({}))) as GeminiTtsResponse;
-    const base64Audio = data.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-    if (!base64Audio) {
-      return jsonResponse({ audioBase64: null, fallback: true });
-    }
-
-    return jsonResponse({
-      audioBase64: base64Audio,
-      mimeType: 'audio/wav',
-      fallback: false,
-    });
-  } catch {
-    return jsonResponse({ audioBase64: null, fallback: true });
   }
+
+  return jsonResponse({
+    audioBase64: null,
+    reason: hitQuota ? 'quota_exceeded' : 'tts_error',
+  });
 }

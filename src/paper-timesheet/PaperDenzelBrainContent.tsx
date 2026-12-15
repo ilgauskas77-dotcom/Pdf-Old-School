@@ -60,6 +60,7 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
   const [rightInput, setRightInput] = useState('');
   const [confirmApplyTplId, setConfirmApplyTplId] = useState<string | null>(null);
   const [applyFeedback, setApplyFeedback] = useState('');
+  const [voiceHint, setVoiceHint] = useState('');
 
   const syncFromStorage = () => {
     setMemory(loadDenzelMemoryList());
@@ -182,45 +183,61 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
       </div>
 
       {/* Denzel Voice Reply (TTS) Toggle */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/40 px-3 py-2 flex items-center justify-between gap-2">
-        <div className="min-w-0 flex items-center gap-2">
-          {voiceReplyEnabled ? (
-            <Volume2 className="w-4 h-4 text-[#162d4b] dark:text-amber-400 shrink-0" />
-          ) : (
-            <VolumeX className="w-4 h-4 text-slate-400 shrink-0" />
-          )}
-          <div className="min-w-0">
-            <div className="text-xs font-extrabold text-slate-900 dark:text-white">
-              Denzel Voice Reply (TTS)
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/40 px-3 py-2 space-y-1">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0 flex items-center gap-2">
+            {voiceReplyEnabled ? (
+              <Volume2 className="w-4 h-4 text-[#162d4b] dark:text-amber-400 shrink-0" />
+            ) : (
+              <VolumeX className="w-4 h-4 text-slate-400 shrink-0" />
+            )}
+            <div className="min-w-0">
+              <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                Denzel Voice Reply (TTS)
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                {voiceReplyEnabled ? 'Speaks aloud in Brummie voice' : 'Muted — silent toast only'}
+              </p>
             </div>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-              {voiceReplyEnabled ? 'Speaks aloud in male Brummie voice' : 'Muted — silent toast only'}
-            </p>
           </div>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !voiceReplyEnabled;
+              setVoiceReplyEnabled(next);
+              saveDenzelVoiceReplyEnabled(next);
+              setVoiceHint('');
+              if (!next) {
+                stopDenzelSpeech();
+              } else {
+                unlockDenzelPlaybackAudio();
+                void playDenzelSpeech("Alright bab! Denzel's on the line, proper sorted!").then(
+                  (res) => {
+                    if (!res.ok) {
+                      if (res.reason === 'quota_exceeded') {
+                        setVoiceHint('Brummie voice hit the daily Gemini free limit — wait or add a billing key.');
+                      } else if (res.reason === 'missing_key') {
+                        setVoiceHint('Brummie voice requires GEMINI_API_KEY configured on the server.');
+                      }
+                    }
+                  }
+                );
+              }
+            }}
+            className={`min-h-[32px] px-3 rounded-lg text-[11px] font-extrabold cursor-pointer shrink-0 transition-colors ${
+              voiceReplyEnabled
+                ? 'bg-[#162d4b] text-white dark:bg-amber-500 dark:text-slate-950'
+                : 'border border-slate-300 dark:border-slate-600 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            {voiceReplyEnabled ? 'ON' : 'OFF'}
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            const next = !voiceReplyEnabled;
-            setVoiceReplyEnabled(next);
-            saveDenzelVoiceReplyEnabled(next);
-            if (!next) {
-              stopDenzelSpeech();
-            } else {
-              unlockDenzelPlaybackAudio();
-              void playDenzelSpeech("Alright bab! Denzel's on the line, proper sorted!", {
-                directTap: true,
-              });
-            }
-          }}
-          className={`min-h-[32px] px-3 rounded-lg text-[11px] font-extrabold cursor-pointer shrink-0 transition-colors ${
-            voiceReplyEnabled
-              ? 'bg-[#162d4b] text-white dark:bg-amber-500 dark:text-slate-950'
-              : 'border border-slate-300 dark:border-slate-600 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
-          }`}
-        >
-          {voiceReplyEnabled ? 'ON' : 'OFF'}
-        </button>
+        {voiceHint && (
+          <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+            {voiceHint}
+          </p>
+        )}
       </div>
 
       {/* Section 1: Confirmed Weekly Work Templates (Saved strictly on Send PDF) */}

@@ -857,6 +857,7 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
   const [fixRight, setFixRight] = useState('');
   const [fixField, setFixField] = useState('Work / Site');
   const [fixSavedMsg, setFixSavedMsg] = useState('');
+  const [voiceNotice, setVoiceNotice] = useState('');
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -1101,7 +1102,18 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
 
   const speakDenzelReply = (rawText: string, directTap = false) => {
     if (!directTap && !voiceReplyEnabledRef.current) return;
-    void playDenzelSpeech(rawText, { directTap });
+    setVoiceNotice('');
+    void playDenzelSpeech(rawText).then((res) => {
+      if (!res.ok && directTap) {
+        if (res.reason === 'quota_exceeded') {
+          setVoiceNotice('Brummie voice hit the daily Gemini free limit — try later or use a billing key.');
+        } else if (res.reason === 'missing_key') {
+          setVoiceNotice('Brummie voice needs GEMINI_API_KEY configured on the server.');
+        } else if (res.reason === 'offline') {
+          setVoiceNotice('Brummie voice needs signal (offline right now).');
+        }
+      }
+    });
   };
 
   useEffect(() => {
@@ -2432,6 +2444,14 @@ export const PaperDenzelAssistant: React.FC<PaperDenzelAssistantProps> = ({
           >
             {resultToast.reply}
           </p>
+
+          {voiceNotice && (
+            <p className={`text-[11px] font-semibold leading-snug ${
+              resultToast.isChat ? 'text-amber-300' : 'text-amber-700 dark:text-amber-300'
+            }`}>
+              {voiceNotice}
+            </p>
+          )}
 
           {resultToast.sanityWarning && (
             <div className="rounded-xl border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/40 px-2.5 py-1.5 flex items-start gap-1.5 text-[11px] font-bold text-amber-900 dark:text-amber-200">

@@ -1435,6 +1435,11 @@ RULES:
     }
   });
 
+  const ttsAudioCache = new Map<string, string>();
+  const MAX_TTS_AUDIO_CACHE = 40;
+  const DENZEL_BRUMMIE_VOICE_STYLE =
+    'Always use one single consistent character voice: a cheeky, playful, upbeat working-class Birmingham Brummie builder with a strong comedic Midlands accent and lively matey grin in his voice—always light-hearted and funny, never serious, never formal, never posh.';
+
   app.post('/api/assistant/tts', async (req, res) => {
     const ttsAi = getTtsAi();
     const rawText = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 280) : '';
@@ -1442,53 +1447,80 @@ RULES:
       res.status(400).json({ error: 'Text is required.' });
       return;
     }
-    if (!ttsAi) {
-      res.json({ audioBase64: null, fallback: true });
+
+    const cacheKey = rawText.toLowerCase();
+    const cached = ttsAudioCache.get(cacheKey);
+    if (cached) {
+      res.json({
+        audioBase64: cached,
+        mimeType: 'audio/wav',
+        reason: null,
+      });
       return;
     }
 
-    try {
-      const response = await ttsAi.models.generateContent({
-        model: 'gemini-3.8-flash-lite-tts',
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text: rawText,
-                speechMetadata: {
-                  style:
-                    'Male working-class Birmingham Brummie construction worker with authentic Midlands street-slang accent, warm gravelly baritone, cheeky and energetic',
+    if (!ttsAi) {
+      res.json({ audioBase64: null, reason: 'missing_key' });
+      return;
+    }
+
+    const ttsModels = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'] as const;
+    let hitQuota = false;
+
+    for (const ttsModel of ttsModels) {
+      try {
+        const response = await ttsAi.models.generateContent({
+          model: ttsModel,
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: rawText,
+                  speechMetadata: {
+                    style: DENZEL_BRUMMIE_VOICE_STYLE,
+                  },
                 },
+              ],
+            },
+          ],
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: 'Fenrir' },
               },
-            ],
-          },
-        ],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: 'Fenrir' },
             },
           },
-        },
-      });
+        });
 
-      const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-      if (!base64Audio) {
-        res.json({ audioBase64: null, fallback: true });
-        return;
+        const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+        if (base64Audio) {
+          if (ttsAudioCache.size >= MAX_TTS_AUDIO_CACHE) {
+            const oldestKey = ttsAudioCache.keys().next().value;
+            if (typeof oldestKey === 'string') ttsAudioCache.delete(oldestKey);
+          }
+          ttsAudioCache.set(cacheKey, base64Audio);
+          res.json({
+            audioBase64: base64Audio,
+            mimeType: 'audio/wav',
+            reason: null,
+          });
+          return;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/429|RESOURCE_EXHAUSTED|quota/i.test(msg)) {
+          hitQuota = true;
+        }
+        console.warn(`TTS (${ttsModel}) unavailable:`, msg);
       }
-
-      res.json({
-        audioBase64: base64Audio,
-        mimeType: 'audio/wav',
-        fallback: false,
-      });
-    } catch (err) {
-      console.warn('TTS fallback:', err instanceof Error ? err.message : err);
-      res.json({ audioBase64: null, fallback: true });
     }
+
+    res.json({
+      audioBase64: null,
+      reason: hitQuota ? 'quota_exceeded' : 'tts_error',
+    });
   });
 
   app.use('/api', (_req, res) => {

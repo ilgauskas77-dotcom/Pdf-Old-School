@@ -561,9 +561,26 @@ const ASSISTANT_MODEL_CHAIN: Array<{
   thinkingLevel: ThinkingLevel;
 }> = [
   { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
-  { model: 'gemini-3.5-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
   { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
 ];
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
 
 function unwrapErrorPayload(raw: string): { status?: number; message: string } {
   const trimmed = raw.trim();
@@ -599,7 +616,7 @@ function isTransientOrModelError(status: number, message: string): boolean {
   ) {
     return true;
   }
-  return /high demand|overloaded|unavailable|resource_exhausted|too many requests|try again|rate limit|timeout|timed out|fetch failed|econnreset|socket|empty model/i.test(
+  return /high demand|overloaded|unavailable|resource_exhausted|too many requests|try again|rate limit|timeout|timed out|abort|fetch failed|econnreset|socket|empty model/i.test(
     message
   );
 }
@@ -704,29 +721,21 @@ async function generateWithModelFallback(
   const startedAt = Date.now();
   let lastError: unknown;
 
-  for (let round = 0; round < 2; round++) {
-    if (round > 0) {
-      if (Date.now() - startedAt > 14000) break;
-      const backoffMs = 650 + Math.floor(Math.random() * 250);
-      await new Promise((r) => setTimeout(r, backoffMs));
-    }
-
-    for (let i = 0; i < ASSISTANT_MODEL_CHAIN.length; i++) {
-      if (Date.now() - startedAt > 18000) break;
-      const candidate = ASSISTANT_MODEL_CHAIN[i];
-      try {
-        const text = await runCandidate(candidate);
-        return cleanModelJson(text);
-      } catch (err) {
-        lastError = err;
-        const details = extractErrorDetails(err);
-        const isJsonIssue = err instanceof SyntaxError || /empty model response|invalid json/i.test(details.message);
-        if (!details.transient && !isJsonIssue) {
-          throw err;
-        }
-        if (i < ASSISTANT_MODEL_CHAIN.length - 1) {
-          await new Promise((r) => setTimeout(r, 80));
-        }
+  for (let i = 0; i < ASSISTANT_MODEL_CHAIN.length; i++) {
+    if (Date.now() - startedAt > 11000) break;
+    const candidate = ASSISTANT_MODEL_CHAIN[i];
+    try {
+      const text = await runCandidate(candidate);
+      return cleanModelJson(text);
+    } catch (err) {
+      lastError = err;
+      const details = extractErrorDetails(err);
+      const isJsonIssue = err instanceof SyntaxError || /empty model response|invalid json/i.test(details.message);
+      if (!details.transient && !isJsonIssue) {
+        throw err;
+      }
+      if (i < ASSISTANT_MODEL_CHAIN.length - 1) {
+        await new Promise((r) => setTimeout(r, 60));
       }
     }
   }
@@ -787,6 +796,7 @@ async function transcribeWithGroq(
     method: 'POST',
     headers: { Authorization: `Bearer ${groqApiKey}` },
     body: form,
+    signal: AbortSignal.timeout(9000),
   });
 
   const data = (await resp.json().catch(() => ({}))) as {
@@ -899,10 +909,12 @@ JSON RULES:
 async function callGroqChatJson(
   groqApiKey: string,
   systemInstruction: string,
-  userMessage: string
+  userMessage: string,
+  allowRetry = true
 ): Promise<Record<string, unknown>> {
   let lastErr: unknown;
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  const maxAttempts = allowRetry ? 2 : 1;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
@@ -910,10 +922,11 @@ async function callGroqChatJson(
           Authorization: `Bearer ${groqApiKey}`,
           'Content-Type': 'application/json',
         },
+        signal: AbortSignal.timeout(9000),
         body: JSON.stringify({
           model: GROQ_CHAT_MODEL,
           temperature: 0.1,
-          max_tokens: 1400,
+          max_tokens: 1200,
           response_format: { type: 'json_object' },
           messages: [
             { role: 'system', content: `${systemInstruction}\n${GROQ_JSON_CONTRACT}` },
@@ -928,8 +941,8 @@ async function callGroqChatJson(
       };
       if (!resp.ok) {
         const msg = data.error?.message || `Groq API error (${resp.status})`;
-        if (attempt < 2 && (resp.status === 429 || resp.status >= 500)) {
-          await new Promise((r) => setTimeout(r, 200));
+        if (attempt < maxAttempts && (resp.status === 429 || resp.status >= 500)) {
+          await new Promise((r) => setTimeout(r, 150));
           continue;
         }
         throw new GroqHttpError(resp.status, msg);
@@ -942,8 +955,8 @@ async function callGroqChatJson(
       if (err instanceof GroqHttpError && err.status !== 429 && err.status < 500) {
         throw err;
       }
-      if (attempt < 2) {
-        await new Promise((r) => setTimeout(r, 200));
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 150));
         continue;
       }
       throw err;
@@ -1000,7 +1013,7 @@ async function startServer() {
             .filter((x): x is string => typeof x === 'string')
             .map((x) => x.trim().slice(0, 100))
             .filter(Boolean)
-            .slice(0, 25)
+            .slice(0, 15)
         : [];
 
       const workPresets = Array.isArray(body.workPresets)
@@ -1008,7 +1021,7 @@ async function startServer() {
             .filter((x): x is string => typeof x === 'string')
             .map((x) => x.trim().slice(0, 140))
             .filter(Boolean)
-            .slice(0, 35)
+            .slice(0, 20)
         : [];
 
       const memoryNotes = Array.isArray(body.memory)
@@ -1043,7 +1056,7 @@ async function startServer() {
               return `${role}: "${txt}"${sum ? ` (${sum})` : ''}`;
             })
             .filter(Boolean)
-            .slice(-6)
+            .slice(-4)
         : [];
 
       const weeklyTemplatesList = Array.isArray(body.weeklyTemplates)
@@ -1085,7 +1098,7 @@ async function startServer() {
               return `  ${name} [${dayCount || '?'}d${confirmedCount}]${recurring.length ? ` (recurring: ${recurring.join(', ')})` : ''}: ${daysStr}`;
             })
             .filter(Boolean)
-            .slice(0, 6)
+            .slice(0, 3)
         : [];
 
       const learnedObj =
@@ -1380,7 +1393,7 @@ RULES:
             .filter(Boolean)
             .join('\n');
 
-          parsed = await callGroqChatJson(groqApiKey, systemInstruction, groqContextText);
+          parsed = await callGroqChatJson(groqApiKey, systemInstruction, groqContextText, !ai);
         } catch (err) {
           groqErr = err;
           console.warn('Groq primary engine failed, checking Gemini backup:', err);
@@ -1405,16 +1418,20 @@ RULES:
         parts.push({ text: contextText });
 
         parsed = await generateWithModelFallback(async ({ model, thinkingLevel }) => {
-          const parseResponse = await ai.models.generateContent({
-            model,
-            contents: { parts },
-            config: {
-              systemInstruction,
-              thinkingConfig: { thinkingLevel },
-              responseMimeType: 'application/json',
-              responseSchema: parseSchema,
-            },
-          });
+          const parseResponse = await withTimeout(
+            ai.models.generateContent({
+              model,
+              contents: { parts },
+              config: {
+                systemInstruction,
+                thinkingConfig: { thinkingLevel },
+                responseMimeType: 'application/json',
+                responseSchema: parseSchema,
+              },
+            }),
+            9500,
+            `Gemini ${model}`
+          );
           return parseResponse.text;
         });
       }

@@ -7,6 +7,7 @@ import {
   Eye,
   GraduationCap,
   Keyboard,
+  Loader2,
   MessageCircle,
   Mic,
   RefreshCw,
@@ -45,9 +46,12 @@ import {
   saveDenzelMemoryList,
 } from './storage';
 import {
+  type DenzelSpeechPhase,
+  getDenzelSpeechPhase,
   playDenzelSpeech,
   setIosAudioSessionType,
   stopDenzelSpeech,
+  subscribeDenzelSpeechPhase,
   unlockDenzelPlaybackAudio,
 } from './denzelVoice';
 import type {
@@ -867,7 +871,7 @@ function selectRelevantWeeklyTemplates(
 
   scored.sort((a, b) => b.score - a.score || b.idx - a.idx);
 
-  return scored.slice(0, 6).map(({ tpl }) => ({
+  return scored.slice(0, 3).map(({ tpl }) => ({
     name: tpl.name,
     dayCount: tpl.dayCount,
     confirmedCount: tpl.confirmedCount,
@@ -932,6 +936,7 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
   const [fixField, setFixField] = useState('Work / Site');
   const [fixSavedMsg, setFixSavedMsg] = useState('');
   const [voiceNotice, setVoiceNotice] = useState('');
+  const [speechPhase, setSpeechPhase] = useState<DenzelSpeechPhase>(() => getDenzelSpeechPhase());
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -1200,6 +1205,11 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
   };
 
   useEffect(() => {
+    setSpeechPhase(getDenzelSpeechPhase());
+    return subscribeDenzelSpeechPhase(setSpeechPhase);
+  }, []);
+
+  useEffect(() => {
     const onBrainUpdate = () => {
       setMemory(loadDenzelMemoryList());
       setOfflineQueue(loadDenzelOfflineQueue());
@@ -1418,22 +1428,39 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
         abortReasonRef.current = 'timeout';
         controller.abort();
       }
-    }, 30000);
+    }, 22000);
 
     try {
       const workCategories = loadPaperWorkCategories();
-      const workPresets = workCategories.flatMap((c) => c.items).slice(0, 35);
-      const sitePresets = loadPaperSitePresets().slice(0, 25);
+      const workPresets = workCategories.flatMap((c) => c.items).slice(0, 20);
+      const sitePresets = loadPaperSitePresets().slice(0, 15);
       const corrections = loadDenzelCorrections();
       const weeklyTemplates = selectRelevantWeeklyTemplates(
         loadDenzelWeeklyTemplates(),
         payload.text || '',
         sheetRef.current
       );
-      const recentTurns = loadDenzelChatHistory().slice(-6);
+      const recentTurns = loadDenzelChatHistory().slice(-4);
       const learnedPatterns = buildLearnedPatternsFromHistory(
         weeksHistoryRef.current ?? [],
         sheetRef.current
+      );
+      const lastSaved = lastSavedWeekRef.current;
+      const hasLastSavedContent = Boolean(
+        lastSaved &&
+          (lastSaved.employee.trim() ||
+            lastSaved.foreman.trim() ||
+            lastSaved.days.some(
+              (d) =>
+                d.start.trim() ||
+                d.finish.trim() ||
+                d.hours.trim() ||
+                d.lodge.trim() ||
+                d.location.trim() ||
+                d.amWork.trim() ||
+                d.pmWork.trim() ||
+                Boolean(d.offLabel)
+            ))
       );
 
       const mondayDates = {
@@ -1453,7 +1480,7 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
           audioMimeType: payload.audioMimeType,
           text: payload.text,
           sheet: sheetRef.current,
-          lastSavedWeek: lastSavedWeekRef.current ?? undefined,
+          lastSavedWeek: hasLastSavedContent ? lastSaved ?? undefined : undefined,
           sheetStatus: sheetStatusRef.current,
           mondayDates,
           sitePresets,
@@ -2434,19 +2461,63 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  if (speechPhase === 'speaking') {
+                    hapticTap(10);
+                    cancelDenzelSpeech();
+                    return;
+                  }
+                  if (speechPhase === 'loading') {
+                    return;
+                  }
                   if (!resultToast?.reply) return;
+                  hapticTap(12);
                   unlockDenzelPlaybackAudio();
                   speakDenzelReply(resultToast.reply);
                 }}
-                title="Listen to Denzel"
-                aria-label="Listen to Denzel"
-                className={`min-h-[28px] px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center justify-center cursor-pointer transition-colors ${
-                  resultToast.isChat
-                    ? 'border-white/25 bg-white/10 text-white hover:bg-white/20'
-                    : 'border-slate-300 dark:border-slate-600 bg-slate-100/90 dark:bg-slate-800 text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-slate-700'
+                aria-busy={speechPhase === 'loading'}
+                title={
+                  speechPhase === 'speaking'
+                    ? 'Stop Denzel voice'
+                    : speechPhase === 'loading'
+                      ? 'Starting phone voice'
+                      : 'Listen to Denzel'
+                }
+                aria-label={
+                  speechPhase === 'speaking'
+                    ? 'Stop Denzel voice'
+                    : speechPhase === 'loading'
+                      ? 'Starting phone voice'
+                      : 'Listen to Denzel'
+                }
+                className={`min-h-[28px] px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all select-none ${
+                  speechPhase === 'speaking'
+                    ? 'border-emerald-500 bg-emerald-600 text-white hover:bg-emerald-500 shadow-xs'
+                    : speechPhase === 'loading'
+                      ? resultToast.isChat
+                        ? 'border-amber-300/70 bg-amber-400/25 text-amber-200'
+                        : 'border-amber-400 bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200'
+                      : resultToast.isChat
+                        ? 'border-white/25 bg-white/10 text-white hover:bg-white/20'
+                        : 'border-slate-300 dark:border-slate-600 bg-slate-100/90 dark:bg-slate-800 text-slate-700 dark:text-slate-100 hover:bg-slate-200/80 dark:hover:bg-slate-700'
                 }`}
               >
-                <span>Listen</span>
+                {speechPhase === 'loading' ? (
+                  <>
+                    <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                    <span>Voice...</span>
+                  </>
+                ) : speechPhase === 'speaking' ? (
+                  <>
+                    <span className="inline-flex items-end gap-[2px] h-3 shrink-0" aria-hidden="true">
+                      <span className="w-[2px] h-2 bg-current rounded-full animate-pulse" />
+                      <span className="w-[2px] h-3 bg-current rounded-full animate-pulse [animation-delay:120ms]" />
+                      <span className="w-[2px] h-1.5 bg-current rounded-full animate-pulse [animation-delay:240ms]" />
+                    </span>
+                    <span>Stop</span>
+                  </>
+                ) : (
+                  <span>Listen</span>
+                )}
               </button>
               <button
                 type="button"

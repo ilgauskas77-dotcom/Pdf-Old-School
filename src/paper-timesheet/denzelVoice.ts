@@ -8,6 +8,36 @@ let lockedVoiceURI: string | null = null;
 let voicesWarmedUp = false;
 const failedVoiceURIs = new Set<string>();
 
+export type DenzelSpeechPhase = 'idle' | 'loading' | 'speaking';
+
+let currentSpeechPhase: DenzelSpeechPhase = 'idle';
+const speechPhaseListeners = new Set<(phase: DenzelSpeechPhase) => void>();
+
+function setSpeechPhase(next: DenzelSpeechPhase): void {
+  if (currentSpeechPhase === next) return;
+  currentSpeechPhase = next;
+  for (const listener of speechPhaseListeners) {
+    try {
+      listener(next);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+export function getDenzelSpeechPhase(): DenzelSpeechPhase {
+  return currentSpeechPhase;
+}
+
+export function subscribeDenzelSpeechPhase(
+  listener: (phase: DenzelSpeechPhase) => void
+): () => void {
+  speechPhaseListeners.add(listener);
+  return () => {
+    speechPhaseListeners.delete(listener);
+  };
+}
+
 type DenzelTtsFailureReason =
   | 'unsupported'
   | 'blocked_iframe'
@@ -185,9 +215,28 @@ function scorePhoneVoice(voice: SpeechSynthesisVoice): number {
   let score = 0;
   if (isUk && isMaleUk) {
     score = 1000;
-    if (meta.includes('daniel')) score += 60;
-    else if (meta.includes('google uk english male') || meta.includes('gbd')) score += 55;
-    else if (meta.includes('arthur') || meta.includes('oliver') || meta.includes('ryan')) score += 50;
+    if (
+      meta.includes('oliver') ||
+      meta.includes('arthur') ||
+      meta.includes('jamie') ||
+      meta.includes('ollie')
+    ) {
+      score += 80;
+    } else if (
+      meta.includes('en-gb-x-rjs') ||
+      meta.includes('en-gb-x-gbb') ||
+      meta.includes('ryan') ||
+      meta.includes('alfie')
+    ) {
+      score += 70;
+    } else if (meta.includes('daniel')) {
+      score += 55;
+    } else if (meta.includes('google uk english male') || meta.includes('gbd')) {
+      score += 50;
+    }
+    if (meta.includes('enhanced') || meta.includes('premium')) {
+      score += 15;
+    }
   } else if (isMaleAny) {
     score = 650;
     if (lang.startsWith('en-au') || lang.startsWith('en-ie') || lang.startsWith('en-nz')) {
@@ -323,6 +372,7 @@ export function stopDenzelSpeech(): void {
   activeSpeakSessionId += 1;
   clearSpeakTimers();
   activeUtterance = null;
+  setSpeechPhase('idle');
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
       const synth = window.speechSynthesis;
@@ -368,6 +418,7 @@ function runSpeakAttempt(
   resolve: (result: DenzelSpeechResult) => void
 ): void {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    if (sessionId === activeSpeakSessionId) setSpeechPhase('idle');
     resolve({ ok: false, reason: 'unsupported' });
     return;
   }
@@ -378,6 +429,7 @@ function runSpeakAttempt(
 
   const cfg = attempts[attemptIdx];
   if (!cfg) {
+    if (sessionId === activeSpeakSessionId) setSpeechPhase('idle');
     resolve({
       ok: false,
       reason: isRunningInCrossOriginFrame() ? 'blocked_iframe' : 'tts_error',
@@ -394,7 +446,7 @@ function runSpeakAttempt(
     utter.lang = cfg.lang;
   }
 
-  utter.rate = 1.02;
+  utter.rate = 1.08;
   utter.pitch = cfg.pitch;
   utter.volume = 1;
 
@@ -421,6 +473,7 @@ function runSpeakAttempt(
       return;
     }
     if (!failed) {
+      setSpeechPhase('speaking');
       resolve({ ok: true });
       return;
     }
@@ -443,6 +496,7 @@ function runSpeakAttempt(
       }
       runSpeakAttempt(cleanText, attempts, attemptIdx + 1, sessionId, resolve);
     } else {
+      setSpeechPhase('idle');
       resolve({
         ok: false,
         reason: isRunningInCrossOriginFrame() ? 'blocked_iframe' : 'tts_error',
@@ -458,6 +512,9 @@ function runSpeakAttempt(
   utter.onend = () => {
     if (activeUtterance === utter) activeUtterance = null;
     stopKeepAlive();
+    if (sessionId === activeSpeakSessionId) {
+      setSpeechPhase('idle');
+    }
     if (!settled) advanceOrFinish(false);
   };
 
@@ -466,6 +523,9 @@ function runSpeakAttempt(
     stopKeepAlive();
     const errCode = typeof ev?.error === 'string' ? ev.error : '';
     if (errCode === 'interrupted' || errCode === 'canceled') {
+      if (sessionId === activeSpeakSessionId) {
+        setSpeechPhase('idle');
+      }
       if (!settled) {
         settled = true;
         resolve({ ok: false, reason: 'aborted' });
@@ -477,12 +537,21 @@ function runSpeakAttempt(
 
   activeUtterance = utter;
 
-  // Keep iOS/Chrome speechSynthesis engine awake during playback
+  // Keep iOS/Chrome speechSynthesis engine awake during playback & sync end if onend is skipped
   stopKeepAlive();
   let keepAliveTicks = 0;
   activeResumeKeepAlive = window.setInterval(() => {
     keepAliveTicks += 1;
-    if (sessionId !== activeSpeakSessionId || keepAliveTicks > 60 || (!synth.speaking && !synth.pending)) {
+    if (sessionId !== activeSpeakSessionId) {
+      stopKeepAlive();
+      return;
+    }
+    if (keepAliveTicks > 60 || (started && !synth.speaking && !synth.pending)) {
+      stopKeepAlive();
+      setSpeechPhase('idle');
+      return;
+    }
+    if (!synth.speaking && !synth.pending && keepAliveTicks > 4) {
       stopKeepAlive();
       return;
     }
@@ -517,10 +586,14 @@ function runSpeakAttempt(
 
 export function playDenzelSpeech(rawText: string): Promise<DenzelSpeechResult> {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    setSpeechPhase('idle');
     return Promise.resolve({ ok: false, reason: 'unsupported' });
   }
   const clean = formatSpeechText(rawText);
-  if (!clean) return Promise.resolve({ ok: false, reason: 'tts_error' });
+  if (!clean) {
+    setSpeechPhase('idle');
+    return Promise.resolve({ ok: false, reason: 'tts_error' });
+  }
 
   const synth = window.speechSynthesis;
   const wasActive = synth.speaking || synth.pending;
@@ -533,6 +606,7 @@ export function playDenzelSpeech(rawText: string): Promise<DenzelSpeechResult> {
   }
 
   const sessionId = activeSpeakSessionId;
+  setSpeechPhase('loading');
   setIosAudioSessionType('playback');
   wakeIosPlaybackRouting();
 
@@ -545,11 +619,11 @@ export function playDenzelSpeech(rawText: string): Promise<DenzelSpeechResult> {
     attempts.push({
       voice: selectedVoice,
       lang: selectedVoice.lang || 'en-GB',
-      pitch: explicitMale ? 0.94 : 0.88,
+      pitch: explicitMale ? 1.06 : 0.97,
     });
   }
-  attempts.push({ voice: null, lang: 'en-GB', pitch: 0.9 });
-  attempts.push({ voice: null, lang: '', pitch: 0.94 });
+  attempts.push({ voice: null, lang: 'en-GB', pitch: 1.02 });
+  attempts.push({ voice: null, lang: '', pitch: 1.04 });
 
   return new Promise((resolve) => {
     if (wasActive) {

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Brain,
   CheckCircle2,
+  Loader2,
   MessageSquareOff,
   Plus,
   Sparkles,
@@ -22,7 +23,11 @@ import {
   saveDenzelMemoryList,
 } from './storage';
 import {
+  type DenzelSpeechPhase,
+  getDenzelSpeechPhase,
   playDenzelSpeech,
+  stopDenzelSpeech,
+  subscribeDenzelSpeechPhase,
   unlockDenzelPlaybackAudio,
 } from './denzelVoice';
 import type { DenzelCorrection, DenzelWeeklyTemplate, PaperSheetData } from './types';
@@ -53,6 +58,12 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
   const [confirmApplyTplId, setConfirmApplyTplId] = useState<string | null>(null);
   const [applyFeedback, setApplyFeedback] = useState('');
   const [voiceHint, setVoiceHint] = useState('');
+  const [speechPhase, setSpeechPhase] = useState<DenzelSpeechPhase>(() => getDenzelSpeechPhase());
+
+  useEffect(() => {
+    setSpeechPhase(getDenzelSpeechPhase());
+    return subscribeDenzelSpeechPhase(setSpeechPhase);
+  }, []);
 
   const syncFromStorage = () => {
     setMemory(loadDenzelMemoryList());
@@ -187,6 +198,13 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
           <button
             type="button"
             onClick={() => {
+              if (speechPhase === 'speaking') {
+                stopDenzelSpeech();
+                return;
+              }
+              if (speechPhase === 'loading') {
+                return;
+              }
               setVoiceHint('');
               unlockDenzelPlaybackAudio();
               void playDenzelSpeech("Alright bab! Denzel's on the line, proper sorted!").then(
@@ -207,9 +225,32 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
                 }
               );
             }}
-            className="min-h-[32px] px-3 rounded-lg bg-[#162d4b] hover:bg-[#1e3d66] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 text-[11px] font-extrabold inline-flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+            aria-busy={speechPhase === 'loading'}
+            className={`min-h-[32px] px-3 rounded-lg text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 active:scale-95 transition-all select-none ${
+              speechPhase === 'speaking'
+                ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                : speechPhase === 'loading'
+                  ? 'bg-amber-400 text-slate-950'
+                  : 'bg-[#162d4b] hover:bg-[#1e3d66] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950'
+            }`}
           >
-            <span>Listen</span>
+            {speechPhase === 'loading' ? (
+              <>
+                <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                <span>Voice...</span>
+              </>
+            ) : speechPhase === 'speaking' ? (
+              <>
+                <span className="inline-flex items-end gap-[2px] h-3 shrink-0" aria-hidden="true">
+                  <span className="w-[2px] h-2 bg-current rounded-full animate-pulse" />
+                  <span className="w-[2px] h-3 bg-current rounded-full animate-pulse [animation-delay:120ms]" />
+                  <span className="w-[2px] h-1.5 bg-current rounded-full animate-pulse [animation-delay:240ms]" />
+                </span>
+                <span>Stop</span>
+              </>
+            ) : (
+              <span>Listen</span>
+            )}
           </button>
         </div>
         {voiceHint && (

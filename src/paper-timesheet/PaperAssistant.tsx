@@ -2402,9 +2402,11 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
       : { top: `${pos.y + ORB_SIZE + 12}px` };
 
   const isRecording = orbPhase === 'recording';
-  const CAPSULE_W = Math.min(176, vw - 20);
-  const CAPSULE_H = 54;
-  const renderY = isRecording
+  const isGrafting = orbPhase === 'grafting';
+  const isCapsule = isRecording || isGrafting;
+  const CAPSULE_W = isRecording ? Math.min(176, vw - 20) : Math.min(192, vw - 20);
+  const CAPSULE_H = isRecording ? 54 : 48;
+  const renderY = isCapsule
     ? Math.max(TOP_SAFE, Math.min(vh - CAPSULE_H - 12, Math.round(pos.y + (ORB_SIZE - CAPSULE_H) / 2)))
     : pos.y;
   const horizontalAnchorStyle: React.CSSProperties = openOnLeft
@@ -3015,31 +3017,25 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
         style={{
           ...horizontalAnchorStyle,
           top: `${renderY}px`,
-          width: `${isRecording ? CAPSULE_W : ORB_SIZE}px`,
-          height: `${isRecording ? CAPSULE_H : ORB_SIZE}px`,
+          width: `${isCapsule ? CAPSULE_W : ORB_SIZE}px`,
+          height: `${isCapsule ? CAPSULE_H : ORB_SIZE}px`,
         }}
         className={`fixed rounded-full select-none touch-none ${
           isRecording
             ? 'z-50 bg-slate-900 dark:bg-slate-950 text-white border border-slate-700/90 ring-4 ring-rose-500/35 px-3 flex flex-row items-center justify-between gap-2.5 cursor-pointer'
-            : cooldownSeconds > 0
-              ? 'z-40 border-2 bg-rose-700 text-white border-rose-200 ring-4 ring-rose-500/45 flex flex-col items-center justify-center cursor-grab active:cursor-grabbing'
-              : orbPhase === 'sorted'
-                ? 'z-40 border-2 bg-emerald-600 text-white border-white/95 ring-4 ring-emerald-400/35 flex flex-col items-center justify-center cursor-grab active:cursor-grabbing'
-                : orbPhase === 'grafting'
-                  ? 'z-40 border-2 bg-[#162d4b] text-white border-amber-300/70 flex flex-col items-center justify-center cursor-pointer'
+            : isGrafting
+              ? 'z-50 bg-slate-900 dark:bg-slate-950 text-white border border-amber-400/80 ring-4 ring-amber-400/30 px-3 flex flex-row items-center justify-between gap-2 cursor-pointer'
+              : cooldownSeconds > 0
+                ? 'z-40 border-2 bg-rose-700 text-white border-rose-200 ring-4 ring-rose-500/45 flex flex-col items-center justify-center cursor-grab active:cursor-grabbing'
+                : orbPhase === 'sorted'
+                  ? 'z-40 border-2 bg-emerald-600 text-white border-white/95 ring-4 ring-emerald-400/35 flex flex-col items-center justify-center cursor-grab active:cursor-grabbing'
                   : 'z-40 border-2 bg-[#162d4b] hover:bg-[#1e3d66] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 border-white/90 dark:border-slate-900 flex flex-col items-center justify-center cursor-grab active:cursor-grabbing'
         } ${
-          dragging && !isRecording
+          dragging && !isCapsule
             ? 'shadow-2xl'
             : 'shadow-2xl transition-[width,height,top,background-color,border-color,box-shadow] duration-200 ease-out'
         }`}
       >
-        {orbPhase === 'grafting' && (
-          <span
-            aria-hidden="true"
-            className="absolute -inset-[5px] rounded-full border-[3px] border-amber-400/25 border-t-amber-400 animate-spin pointer-events-none"
-          />
-        )}
         {isRecording ? (
           <>
             <span
@@ -3074,6 +3070,26 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
               {formatTimer(recordSeconds)}
             </span>
           </>
+        ) : isGrafting ? (
+          <>
+            <span
+              aria-hidden="true"
+              className="w-7 h-7 rounded-full bg-amber-400/15 border border-amber-400/45 flex items-center justify-center shrink-0 pointer-events-none"
+            >
+              <Loader2 className="w-4 h-4 text-amber-400 animate-spin" />
+            </span>
+
+            <span className="flex-1 text-center text-xs font-extrabold text-amber-100 tracking-tight whitespace-nowrap truncate pointer-events-none">
+              Denzel grafting...
+            </span>
+
+            <span
+              aria-hidden="true"
+              className="w-6 h-6 rounded-full bg-white/10 flex items-center justify-center text-slate-300 shrink-0 pointer-events-none"
+            >
+              <X className="w-3.5 h-3.5 stroke-[2.5]" />
+            </span>
+          </>
         ) : (
           <>
             <div
@@ -3082,8 +3098,6 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
             >
               {cooldownSeconds > 0 ? (
                 <AlertTriangle className="w-[18px] h-[18px]" />
-              ) : orbPhase === 'grafting' ? (
-                <X className="w-[20px] h-[20px] text-white stroke-[2.5]" />
               ) : orbPhase === 'sorted' ? (
                 <Check className="w-[21px] h-[21px] stroke-[2.75]" />
               ) : (

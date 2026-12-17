@@ -2405,7 +2405,7 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
   const isGrafting = orbPhase === 'grafting';
   const isCapsule = isRecording || isGrafting;
   const CAPSULE_W = isRecording ? Math.min(176, vw - 20) : Math.min(192, vw - 20);
-  const CAPSULE_H = isRecording ? 54 : 48;
+  const CAPSULE_H = 54;
   const renderY = isCapsule
     ? Math.max(TOP_SAFE, Math.min(vh - CAPSULE_H - 12, Math.round(pos.y + (ORB_SIZE - CAPSULE_H) / 2)))
     : pos.y;

@@ -99,22 +99,6 @@ const PaperBottomBarInner: React.FC<PaperBottomBarProps> = ({
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [pickMondayOpen, setPickMondayOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [showHoldHint, setShowHoldHint] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    try {
-      return localStorage.getItem('spv-paper-hold-hint-dismissed-v1') !== '1';
-    } catch {
-      return false;
-    }
-  });
-  const dismissHoldHint = () => {
-    setShowHoldHint(false);
-    try {
-      localStorage.setItem('spv-paper-hold-hint-dismissed-v1', '1');
-    } catch {
-      // ignore storage errors
-    }
-  };
   const holdTimerRef = useRef<number | null>(null);
   const holdFiredRef = useRef(false);
   const lastHoldAtRef = useRef(0);
@@ -701,23 +685,6 @@ const PaperBottomBarInner: React.FC<PaperBottomBarProps> = ({
               </div>
             </div>
           )}
-        </div>
-      )}
-
-      {/* One-time dismissible tip bar for long-press actions */}
-      {showHoldHint && !activeMenu && (
-        <div className="fixed left-1/2 -translate-x-1/2 z-40 bottom-[calc(4.05rem+env(safe-area-inset-bottom,0px))] max-w-[92vw] rounded-full bg-slate-900/92 dark:bg-slate-800/95 text-white px-3 py-1.5 shadow-lg flex items-center gap-2 border border-white/10">
-          <span className="text-[11px] font-semibold whitespace-nowrap">
-            Hold any button for more options
-          </span>
-          <button
-            type="button"
-            onClick={dismissHoldHint}
-            aria-label="Dismiss tip"
-            className="w-5 h-5 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer shrink-0"
-          >
-            <X className="w-3 h-3" />
-          </button>
         </div>
       )}
 

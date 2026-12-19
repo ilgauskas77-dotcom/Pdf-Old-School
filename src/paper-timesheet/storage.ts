@@ -32,6 +32,7 @@ const PAPER_SHEET_KEY = 'spv-paper-app-sheet-v1';
 const PAPER_HISTORY_KEY = 'spv-paper-app-history-v1';
 const PAPER_THEME_KEY = 'spv-paper-app-theme-v1';
 const PAPER_RATE_KEY = 'spv-paper-app-rate-v1';
+const PAPER_CIS_RATE_KEY = 'spv-paper-app-cis-rate-v1';
 const PAPER_WORK_PRESETS_KEY = 'spv-paper-app-work-presets-v3';
 const LEGACY_PAPER_WORK_PRESETS_V2_KEY = 'spv-paper-app-work-presets-v2';
 const PAPER_SITE_PRESETS_KEY = 'spv-paper-app-site-presets-v3';
@@ -918,6 +919,37 @@ export function savePaperHourlyRate(rate: number): void {
   }
 }
 
+export function loadPaperCisRate(): number {
+  try {
+    const raw = localStorage.getItem(PAPER_CIS_RATE_KEY);
+    if (raw === null) return 20;
+    const num = Number(raw);
+    return Number.isFinite(num) && num >= 0 && num <= 50 ? num : 20;
+  } catch {
+    return 20;
+  }
+}
+
+export function savePaperCisRate(rate: number): void {
+  try {
+    if (Number.isFinite(rate) && rate >= 0 && rate <= 50) {
+      localStorage.setItem(PAPER_CIS_RATE_KEY, String(rate));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearAllPaperStorageCaches(): void {
+  cachedWorkCategories = null;
+  cachedSitePresets = null;
+  cachedWeeksHistory = null;
+  cachedDenzelMemory = null;
+  cachedDenzelCorrections = null;
+  cachedDenzelChat = null;
+  cachedWeeklyTemplates = null;
+}
+
 export function timeToMinutes(value: string | undefined): number | null {
   if (!value || !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) return null;
   return Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
@@ -1485,7 +1517,7 @@ const DENZEL_CHAT_STORAGE_KEY = 'spv-paper-app-denzel-chat-v1';
 const DENZEL_OFFLINE_QUEUE_STORAGE_KEY = 'spv-paper-app-denzel-offline-queue-v1';
 export const DENZEL_BRAIN_UPDATED_EVENT = 'spv-denzel-brain-updated';
 
-function emitDenzelBrainUpdated(): void {
+export function emitDenzelBrainUpdated(): void {
   if (typeof window === 'undefined') return;
   try {
     window.dispatchEvent(new CustomEvent(DENZEL_BRAIN_UPDATED_EVENT));
@@ -1768,6 +1800,100 @@ export function clearDenzelChatHistory(): void {
   } catch {
     // ignore
   }
+}
+
+export const DENZEL_COMMAND_LOG_KEY = 'spv-paper-app-denzel-command-log-v1';
+export const DENZEL_RUN_TEXT_COMMAND_EVENT = 'spv-denzel-run-text-command';
+const MAX_COMMAND_LOG_ITEMS = 40;
+
+export interface DenzelCommandLogItem {
+  id: string;
+  timestamp: number;
+  command: string;
+  reply: string;
+  summary?: string;
+  source: 'voice' | 'text' | 'local';
+}
+
+export function loadDenzelCommandLog(): DenzelCommandLogItem[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(DENZEL_COMMAND_LOG_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (x): x is DenzelCommandLogItem =>
+          Boolean(
+            x &&
+              typeof x === 'object' &&
+              typeof (x as DenzelCommandLogItem).id === 'string' &&
+              typeof (x as DenzelCommandLogItem).command === 'string' &&
+              typeof (x as DenzelCommandLogItem).timestamp === 'number'
+          )
+      )
+      .slice(0, MAX_COMMAND_LOG_ITEMS);
+  } catch {
+    return [];
+  }
+}
+
+export function appendDenzelCommandLog(entry: {
+  command: string;
+  reply: string;
+  summary?: string;
+  source: 'voice' | 'text' | 'local';
+}): DenzelCommandLogItem[] {
+  if (typeof window === 'undefined') return [];
+  const cleanCmd = entry.command.trim().slice(0, 260);
+  if (!cleanCmd) return loadDenzelCommandLog();
+  const item: DenzelCommandLogItem = {
+    id: `cmd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: Date.now(),
+    command: cleanCmd,
+    reply: entry.reply.trim().slice(0, 280),
+    summary: entry.summary ? entry.summary.trim().slice(0, 200) : undefined,
+    source: entry.source,
+  };
+  const current = loadDenzelCommandLog();
+  const next = [item, ...current].slice(0, MAX_COMMAND_LOG_ITEMS);
+  try {
+    localStorage.setItem(DENZEL_COMMAND_LOG_KEY, JSON.stringify(next));
+    emitDenzelBrainUpdated();
+  } catch {
+    // ignore storage errors
+  }
+  return next;
+}
+
+export function removeDenzelCommandLogItem(id: string): DenzelCommandLogItem[] {
+  if (typeof window === 'undefined') return [];
+  const next = loadDenzelCommandLog().filter((item) => item.id !== id);
+  try {
+    localStorage.setItem(DENZEL_COMMAND_LOG_KEY, JSON.stringify(next));
+    emitDenzelBrainUpdated();
+  } catch {
+    // ignore storage errors
+  }
+  return next;
+}
+
+export function clearDenzelCommandLog(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(DENZEL_COMMAND_LOG_KEY);
+    emitDenzelBrainUpdated();
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function dispatchDenzelTextCommand(text: string): void {
+  if (typeof window === 'undefined') return;
+  const clean = text.trim();
+  if (!clean) return;
+  window.dispatchEvent(new CustomEvent(DENZEL_RUN_TEXT_COMMAND_EVENT, { detail: { text: clean } }));
 }
 
 export function buildLearnedPatternsFromHistory(

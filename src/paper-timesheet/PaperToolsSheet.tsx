@@ -6,6 +6,7 @@ import {
   CalendarRange,
   ChevronLeft,
   ChevronRight,
+  Download,
   Info,
   MapPin,
   Moon,
@@ -13,8 +14,14 @@ import {
   Receipt,
   Sun,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
+import {
+  downloadAppBackupFile,
+  downloadMonthlyPayCsv,
+  restoreAppBackupFromJson,
+} from './backupUtils';
 import { PaperDenzelBrainContent } from './PaperDenzelBrainContent';
 import {
   PaperWorkSitesContent,
@@ -27,11 +34,13 @@ import {
   formatHoursDisplay,
   formatLodgeDisplay,
   formatPaperDuration,
+  loadPaperCisRate,
   loadPaperHourlyRate,
   loadPaperWeeksHistory,
   parseHoursToMinutes,
   parseNumericCell,
   parseWeekCommencingMonthKey,
+  savePaperCisRate,
   savePaperHourlyRate,
 } from './storage';
 import type {
@@ -60,6 +69,8 @@ interface PaperToolsSheetProps {
 interface ParsedSavedWeekStats {
   id: string;
   weekCommencing: string;
+  employee: string;
+  foreman: string;
   monthKey: string;
   monthLabel: string;
   sortDateMs: number;
@@ -87,6 +98,9 @@ export const PaperToolsSheet: React.FC<PaperToolsSheetProps> = ({
   const [selectedDay, setSelectedDay] = useState<number>(0);
   const [workSlot, setWorkSlot] = useState<WorkSlot>('amWork');
   const [hourlyRate, setHourlyRate] = useState<number>(() => loadPaperHourlyRate());
+  const [cisRate, setCisRate] = useState<number>(() => loadPaperCisRate());
+  const [backupNotice, setBackupNotice] = useState<{ text: string; isError?: boolean } | null>(null);
+  const backupInputRef = React.useRef<HTMLInputElement | null>(null);
   const [selectedMonthKey, setSelectedMonthKey] = useState<string>('latest');
   const [extraCategory, setExtraCategory] = useState<PaperExpenseCategory>('parking');
   const [extraValue, setExtraValue] = useState<string>('');
@@ -185,6 +199,8 @@ export const PaperToolsSheet: React.FC<PaperToolsSheetProps> = ({
         return {
           id: w.id,
           weekCommencing: w.weekCommencing || 'Saved week',
+          employee: w.employee || w.sheet.employee || '',
+          foreman: w.sheet.foreman || '',
           monthKey: meta.monthKey,
           monthLabel: meta.monthLabel,
           sortDateMs: meta.sortDateMs,
@@ -265,8 +281,9 @@ export const PaperToolsSheet: React.FC<PaperToolsSheetProps> = ({
   const effectiveLodge = sheet.totalLodge.trim()
     ? parseNumericCell(sheet.totalLodge)
     : totals.lodgeTotal;
+  const cisMultiplier = Math.max(0, Math.min(1, 1 - cisRate / 100));
   const grossPay = (effectiveHours + totals.travelHoursTotal) * hourlyRate;
-  const cisDeduction = grossPay * 0.2;
+  const cisDeduction = grossPay * (cisRate / 100);
   const netEstimated = grossPay - cisDeduction + effectiveLodge + totals.expensesTotal;
 
   const activeMonthKey =
@@ -288,7 +305,7 @@ export const PaperToolsSheet: React.FC<PaperToolsSheetProps> = ({
   const summaryExpenses = filteredSavedWeeks.reduce((acc, w) => acc + w.expenses, 0);
   const summaryTravelHours = filteredSavedWeeks.reduce((acc, w) => acc + w.travelHours, 0);
   const summaryNet =
-    (summaryMinutes / 60 + summaryTravelHours) * hourlyRate * 0.8 +
+    (summaryMinutes / 60 + summaryTravelHours) * hourlyRate * cisMultiplier +
     summaryLodge +
     summaryExpenses;
   const activeMonthLabel =
@@ -482,6 +499,46 @@ export const PaperToolsSheet: React.FC<PaperToolsSheetProps> = ({
                       <span className="text-base font-extrabold tabular-nums text-emerald-700 dark:text-emerald-400">
                         £{netEstimated.toFixed(2)}
                       </span>
+                    </div>
+                  </div>
+
+                  {/* Configurable CIS / Tax Deduction Rate */}
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 px-2.5 py-1.5 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200 shrink-0">
+                      CIS deduction
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {[0, 20, 30].map((rate) => (
+                        <button
+                          key={rate}
+                          type="button"
+                          onClick={() => {
+                            setCisRate(rate);
+                            savePaperCisRate(rate);
+                          }}
+                          className={`min-h-[30px] px-2 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                            cisRate === rate
+                              ? 'bg-[#162d4b] text-white dark:bg-amber-500 dark:text-slate-950'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {rate}%
+                        </button>
+                      ))}
+                      <input
+                        type="number"
+                        min={0}
+                        max={50}
+                        step={1}
+                        aria-label="Custom CIS percentage"
+                        value={cisRate}
+                        onChange={(e) => {
+                          const v = Math.max(0, Math.min(50, Number(e.target.value) || 0));
+                          setCisRate(v);
+                          savePaperCisRate(v);
+                        }}
+                        className="w-12 min-h-[30px] px-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-center text-base sm:text-[11px] font-bold tabular-nums"
+                      />
                     </div>
                   </div>
 
@@ -743,7 +800,7 @@ export const PaperToolsSheet: React.FC<PaperToolsSheetProps> = ({
                       <div className="space-y-1 max-h-24 overflow-y-auto pr-0.5">
                         {filteredSavedWeeks.map((w) => {
                           const wkNet =
-                            (w.minutes / 60 + w.travelHours) * hourlyRate * 0.8 +
+                            (w.minutes / 60 + w.travelHours) * hourlyRate * cisMultiplier +
                             w.lodge +
                             w.expenses;
                           return (
@@ -765,7 +822,91 @@ export const PaperToolsSheet: React.FC<PaperToolsSheetProps> = ({
                           );
                         })}
                       </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const count = downloadMonthlyPayCsv({
+                            rows: filteredSavedWeeks,
+                            label: activeMonthLabel,
+                            hourlyRate,
+                            cisRate,
+                          });
+                          setBackupNotice({ text: `Exported ${count} weeks to CSV.` });
+                        }}
+                        className="w-full min-h-[34px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-extrabold text-slate-800 dark:text-slate-100 flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Export {activeMonthLabel} CSV</span>
+                      </button>
                     </>
+                  )}
+                </section>
+
+                {/* Data Backup & Restore (JSON) */}
+                <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                      Backup &amp; Restore
+                    </span>
+                    <span className="text-[10px] font-semibold text-slate-400">
+                      Weeks, presets &amp; Brain
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const res = downloadAppBackupFile();
+                        setBackupNotice({ text: `Saved ${res.filename}` });
+                      }}
+                      className="min-h-[36px] px-2.5 rounded-xl bg-[#162d4b] hover:bg-[#1e3d66] text-white text-[11px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Export Backup</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => backupInputRef.current?.click()}
+                      className="min-h-[36px] px-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-[11px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Import Backup</span>
+                    </button>
+                  </div>
+                  <input
+                    ref={backupInputRef}
+                    type="file"
+                    accept="application/json,.json"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      void file.text().then((txt) => {
+                        const res = restoreAppBackupFromJson(txt);
+                        if (!res.ok) {
+                          setBackupNotice({ text: res.error, isError: true });
+                          return;
+                        }
+                        setHourlyRate(loadPaperHourlyRate());
+                        setCisRate(loadPaperCisRate());
+                        setBackupNotice({
+                          text: `Restored ${res.restoredCount} items. Refresh page to see all restored weeks.`,
+                        });
+                      });
+                    }}
+                  />
+                  {backupNotice && (
+                    <p
+                      className={`text-[11px] font-bold ${
+                        backupNotice.isError
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-emerald-700 dark:text-emerald-400'
+                      }`}
+                    >
+                      {backupNotice.text}
+                    </p>
                   )}
                 </section>
               </>

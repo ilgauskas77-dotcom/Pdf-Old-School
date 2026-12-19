@@ -2,22 +2,30 @@ import React, { useEffect, useState } from 'react';
 import {
   Brain,
   CheckCircle2,
+  History,
   Loader2,
   MessageSquareOff,
+  Play,
   Plus,
   Sparkles,
   Trash2,
+  Volume2,
   Wand2,
 } from 'lucide-react';
 import {
   DENZEL_BRAIN_UPDATED_EVENT,
+  type DenzelCommandLogItem,
   applyWeeklyTemplateToSheet,
   clearDenzelChatHistory,
+  clearDenzelCommandLog,
+  dispatchDenzelTextCommand,
   loadDenzelChatHistory,
+  loadDenzelCommandLog,
   loadDenzelCorrections,
   loadDenzelMemoryList,
   loadDenzelWeeklyTemplates,
   recordDenzelCorrection,
+  removeDenzelCommandLogItem,
   removeDenzelWeeklyTemplateById,
   saveDenzelCorrections,
   saveDenzelMemoryList,
@@ -57,6 +65,10 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
     loadDenzelWeeklyTemplates()
   );
   const [chatCount, setChatCount] = useState<number>(() => loadDenzelChatHistory().length);
+  const [commandLog, setCommandLog] = useState<DenzelCommandLogItem[]>(() =>
+    loadDenzelCommandLog()
+  );
+  const [historyFilter, setHistoryFilter] = useState('');
 
   const [newRule, setNewRule] = useState('');
   const [wrongInput, setWrongInput] = useState('');
@@ -99,6 +111,7 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
     setCorrections(loadDenzelCorrections());
     setTemplates(loadDenzelWeeklyTemplates());
     setChatCount(loadDenzelChatHistory().length);
+    setCommandLog(loadDenzelCommandLog());
   };
 
   useEffect(() => {
@@ -195,7 +208,7 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
             <span>Denzel Self-Learning Brain</span>
           </div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-            {templates.length} templates · {corrections.length} fixes · {memory.length} rules
+            {commandLog.length} history · {templates.length} templates · {corrections.length} fixes · {memory.length} rules
           </p>
         </div>
         {chatCount > 0 && (
@@ -333,6 +346,161 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
           </div>
         </div>
       </div>
+
+      {/* Section 0: Quick Commands & Re-playable Command History */}
+      <section className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+            <History className="w-3.5 h-3.5 text-[#162d4b] dark:text-amber-400 shrink-0" />
+            <span>Command History &amp; Quick Run</span>
+          </h3>
+          {commandLog.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                clearDenzelCommandLog();
+                setCommandLog([]);
+                setHistoryFilter('');
+              }}
+              className="text-[10px] font-bold text-slate-400 hover:text-rose-600 cursor-pointer"
+            >
+              Clear history
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap gap-1">
+          {[
+            'Standard week',
+            'Long week',
+            'Weekend off',
+            'Check',
+            'Preview PDF',
+          ].map((cmd) => (
+            <button
+              key={cmd}
+              type="button"
+              onClick={() => {
+                onCloseTools?.();
+                dispatchDenzelTextCommand(cmd);
+              }}
+              className="min-h-[30px] px-2.5 rounded-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+            >
+              {cmd}
+            </button>
+          ))}
+        </div>
+
+        {commandLog.length > 4 && (
+          <input
+            type="search"
+            value={historyFilter}
+            onChange={(e) => setHistoryFilter(e.target.value)}
+            placeholder="Filter past commands..."
+            aria-label="Filter past commands"
+            className="w-full min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-base sm:text-xs font-medium"
+          />
+        )}
+
+        {commandLog.length === 0 ? (
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 rounded-xl border border-dashed border-slate-200 dark:border-slate-700 px-3 py-2">
+            Voice and typed Denzel commands are saved here so you can replay any command in one tap.
+          </p>
+        ) : (
+          <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+            {commandLog
+              .filter((item) => {
+                const q = historyFilter.trim().toLowerCase();
+                if (!q) return true;
+                return (
+                  item.command.toLowerCase().includes(q) ||
+                  item.reply.toLowerCase().includes(q) ||
+                  (item.summary?.toLowerCase().includes(q) ?? false)
+                );
+              })
+              .map((item) => {
+                const when = new Date(item.timestamp).toLocaleString('en-GB', {
+                  day: '2-digit',
+                  month: 'short',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                });
+                const sourceLabel =
+                  item.source === 'voice'
+                    ? 'Voice'
+                    : item.source === 'local'
+                      ? 'Instant'
+                      : 'Typed';
+                return (
+                  <div
+                    key={item.id}
+                    className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/70 px-2.5 py-2 space-y-1"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-[10px] font-bold text-slate-400">
+                          <span className="uppercase tracking-wider text-[#162d4b] dark:text-amber-400">
+                            {sourceLabel}
+                          </span>
+                          <span>·</span>
+                          <span>{when}</span>
+                        </div>
+                        <p className="text-xs font-bold text-slate-900 dark:text-white leading-snug break-words">
+                          &ldquo;{item.command}&rdquo;
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onCloseTools?.();
+                            dispatchDenzelTextCommand(item.command);
+                          }}
+                          title="Run command again"
+                          aria-label={`Run "${item.command}" again`}
+                          className="min-h-[30px] px-2 rounded-lg bg-[#162d4b] hover:bg-[#1e3d66] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 text-[10px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Play className="w-2.5 h-2.5 fill-current" />
+                          <span>Run</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCommandLog(removeDenzelCommandLogItem(item.id))}
+                          aria-label="Delete history item"
+                          className="min-h-[30px] min-w-[26px] rounded-lg flex items-center justify-center text-slate-400 hover:text-rose-600 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                    {(item.reply || item.summary) && (
+                      <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px] text-slate-500 dark:text-slate-300">
+                        <span className="truncate">
+                          {item.summary ? `${item.summary} — ` : ''}
+                          {item.reply}
+                        </span>
+                        {item.reply && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              unlockDenzelPlaybackAudio();
+                              void playDenzelSpeech(item.reply);
+                            }}
+                            title="Listen to reply"
+                            aria-label="Listen to Denzel reply"
+                            className="min-h-[24px] min-w-[24px] rounded flex items-center justify-center text-slate-400 hover:text-[#162d4b] dark:hover:text-amber-400 cursor-pointer shrink-0"
+                          >
+                            <Volume2 className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+          </div>
+        )}
+      </section>
 
       {/* Section 1: Confirmed Weekly Work Templates (Saved strictly on Send PDF) */}
       <section className="space-y-2">

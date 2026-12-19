@@ -20,8 +20,10 @@ import {
 } from 'lucide-react';
 import {
   DENZEL_BRAIN_UPDATED_EVENT,
+  DENZEL_RUN_TEXT_COMMAND_EVENT,
   PAPER_SHORT_DAYS,
   appendDenzelChatTurns,
+  appendDenzelCommandLog,
   blankPaperRow,
   buildLearnedPatternsFromHistory,
   calculatePaperDayHours,
@@ -1461,6 +1463,12 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
         setPhaseSync('sorted');
         if (localMatch.kind === 'action') {
           setResultToast(null);
+          appendDenzelCommandLog({
+            command: payload.text,
+            reply: localMatch.reply,
+            summary: localMatch.action,
+            source: 'local',
+          });
           if (localMatch.action === 'check') onOpenCheck();
           else if (localMatch.action === 'preview') onPreviewPdf();
           else if (localMatch.action === 'share') onSharePdf();
@@ -1478,6 +1486,12 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
             timestamp: Date.now() + 1,
           },
         ]);
+        appendDenzelCommandLog({
+          command: payload.text,
+          reply: localMatch.reply,
+          summary: localMatch.changes.join('; '),
+          source: 'local',
+        });
         showToast(
           {
             id: Date.now(),
@@ -1693,6 +1707,12 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
             timestamp: Date.now() + 1,
           },
         ]);
+        appendDenzelCommandLog({
+          command: userLogText || '(voice message)',
+          reply: replyText,
+          summary: changes.slice(0, 5).join('; ') || undefined,
+          source: hasAudio ? 'voice' : 'text',
+        });
 
         const learnWrong = data.correctionLearn?.wrongValue?.trim() || '';
         const learnRight = data.correctionLearn?.rightValue?.trim() || '';
@@ -2480,6 +2500,20 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
     }
   };
 
+  const sendToDenzelRef = useRef(sendToDenzel);
+  sendToDenzelRef.current = sendToDenzel;
+
+  useEffect(() => {
+    const onRunCommand = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ text?: string }>).detail;
+      const text = detail?.text?.trim();
+      if (!text) return;
+      void sendToDenzelRef.current({ text });
+    };
+    window.addEventListener(DENZEL_RUN_TEXT_COMMAND_EVENT, onRunCommand);
+    return () => window.removeEventListener(DENZEL_RUN_TEXT_COMMAND_EVENT, onRunCommand);
+  }, []);
+
   const handleSendTypedCommand = (e: React.FormEvent) => {
     e.preventDefault();
     const clean = typeDraft.trim();
@@ -2573,14 +2607,6 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
   const horizontalAnchorStyle: React.CSSProperties = openOnLeft
     ? { right: `${Math.max(10, vw - (pos.x + ORB_SIZE))}px`, left: 'auto' }
     : { left: `${Math.max(10, pos.x)}px`, right: 'auto' };
-  const capsuleEdgeOffset = openOnLeft
-    ? Math.max(10, vw - (pos.x + ORB_SIZE)) + (isCapsule ? CAPSULE_W : ORB_SIZE) + 8
-    : Math.max(10, pos.x) + (isCapsule ? CAPSULE_W : ORB_SIZE) + 8;
-  const showDirectTypePill =
-    !typePromptOpen && !isGrafting && !isStarting && capsuleEdgeOffset + 38 < vw;
-  const typePillStyle: React.CSSProperties = openOnLeft
-    ? { right: `${capsuleEdgeOffset}px`, left: 'auto', top: `${Math.round(renderY + ((isCapsule ? CAPSULE_H : ORB_SIZE) - 36) / 2)}px` }
-    : { left: `${capsuleEdgeOffset}px`, right: 'auto', top: `${Math.round(renderY + ((isCapsule ? CAPSULE_H : ORB_SIZE) - 36) / 2)}px` };
   const thinkingLabel =
     thinkingStage === 'hearing'
       ? 'Hearing...'
@@ -2996,43 +3022,79 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
 
       {/* Quiet Type-to-Denzel Floating Input Bar */}
       {typePromptOpen && (
-        <form
-          onSubmit={handleSendTypedCommand}
+        <div
           style={{
             bottom:
               keyboardOffset > 40
                 ? `${keyboardOffset + 8}px`
                 : 'calc(66px + env(safe-area-inset-bottom, 0px))',
           }}
-          className="fixed left-2.5 right-2.5 sm:left-1/2 sm:-translate-x-1/2 sm:w-full sm:max-w-md z-[63] rounded-2xl bg-white dark:bg-slate-900 border border-[#162d4b]/25 dark:border-amber-500/40 shadow-2xl p-2 flex items-center gap-1.5"
+          className="fixed left-2.5 right-2.5 sm:left-1/2 sm:-translate-x-1/2 sm:w-full sm:max-w-md z-[63] flex flex-col gap-1.5"
         >
-          <Keyboard className="w-4 h-4 text-[#162d4b] dark:text-amber-400 shrink-0 ml-1" />
-          <input
-            type="text"
-            value={typeDraft}
-            onChange={(e) => setTypeDraft(e.target.value)}
-            placeholder="Write message to Denzel (e.g. Mon-Thu 7-7 Tesco)..."
-            aria-label="Write message to Denzel"
-            autoFocus
-            className="flex-1 min-w-0 min-h-[40px] px-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-base sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#162d4b] dark:focus:ring-amber-400"
-          />
-          <button
-            type="submit"
-            disabled={!typeDraft.trim()}
-            aria-label="Send to Denzel"
-            className="min-h-[38px] px-3 rounded-xl bg-[#162d4b] hover:bg-[#1e3d66] disabled:opacity-40 text-white text-xs font-extrabold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+          {!typeDraft.trim() && (
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar px-0.5">
+              {['Standard week', 'Long week', 'Weekend off', 'Check', 'Preview PDF'].map((cmd) => (
+                <button
+                  key={cmd}
+                  type="button"
+                  onClick={() => {
+                    hapticTap(10);
+                    void sendToDenzel({ text: cmd });
+                  }}
+                  className="shrink-0 min-h-[30px] px-2.5 rounded-full bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 shadow-sm text-[11px] font-bold text-[#162d4b] dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  {cmd}
+                </button>
+              ))}
+            </div>
+          )}
+          <form
+            onSubmit={handleSendTypedCommand}
+            className="rounded-2xl bg-white dark:bg-slate-900 border border-[#162d4b]/25 dark:border-amber-500/40 shadow-2xl p-2 flex items-center gap-1.5"
           >
-            <Send className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setTypePromptOpen(false)}
-            aria-label="Close type bar"
-            className="min-h-[38px] min-w-[34px] rounded-xl flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </form>
+            {onOpenBrain ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setTypePromptOpen(false);
+                  onOpenBrain();
+                }}
+                title="Denzel history & brain"
+                aria-label="Open Denzel history"
+                className="min-h-[38px] min-w-[34px] rounded-xl flex items-center justify-center text-[#162d4b] dark:text-amber-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+              >
+                <Brain className="w-4 h-4" />
+              </button>
+            ) : (
+              <Keyboard className="w-4 h-4 text-[#162d4b] dark:text-amber-400 shrink-0 ml-1" />
+            )}
+            <input
+              type="text"
+              value={typeDraft}
+              onChange={(e) => setTypeDraft(e.target.value)}
+              placeholder="Write message to Denzel (e.g. Mon-Thu 7-7 Tesco)..."
+              aria-label="Write message to Denzel"
+              autoFocus
+              className="flex-1 min-w-0 min-h-[40px] px-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-base sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#162d4b] dark:focus:ring-amber-400"
+            />
+            <button
+              type="submit"
+              disabled={!typeDraft.trim()}
+              aria-label="Send to Denzel"
+              className="min-h-[38px] px-3 rounded-xl bg-[#162d4b] hover:bg-[#1e3d66] disabled:opacity-40 text-white text-xs font-extrabold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+            >
+              <Send className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setTypePromptOpen(false)}
+              aria-label="Close type bar"
+              className="min-h-[38px] min-w-[34px] rounded-xl flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </form>
+        </div>
       )}
 
       {/* Compact Offline Command Queue Bar (only visible when queued items exist) */}
@@ -3069,24 +3131,6 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
             <Trash2 className="w-3 h-3" />
           </button>
         </div>
-      )}
-
-      {/* Always-accessible tiny Keyboard pill beside idle orb or recording capsule */}
-      {showDirectTypePill && (
-        <button
-          type="button"
-          onClick={() => {
-            if (isRecording) cancelActiveRecording();
-            hapticTap(10);
-            openQuietTypePrompt();
-          }}
-          style={typePillStyle}
-          title="Type message to Denzel"
-          aria-label="Type message to Denzel"
-          className="fixed z-40 w-9 h-9 rounded-full bg-white/95 dark:bg-slate-900/95 border border-slate-300/90 dark:border-slate-700 text-[#162d4b] dark:text-amber-400 shadow-lg flex items-center justify-center cursor-pointer active:scale-95 transition-all"
-        >
-          <Keyboard className="w-4 h-4" />
-        </button>
       )}
 
       {/* Draggable Hybrid Denzel Orb / Morphing Dark Recording Capsule (Tap: Hands-free + silence auto-stop · Hold: Push-to-talk · Drag: Move) */}

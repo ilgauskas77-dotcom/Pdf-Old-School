@@ -23,9 +23,15 @@ import {
   saveDenzelMemoryList,
 } from './storage';
 import {
+  type DenzelPhoneVoiceOption,
   type DenzelSpeechPhase,
+  type DenzelVoicePrefs,
+  type DenzelVoiceStyle,
   getDenzelSpeechPhase,
+  getDenzelVoicePrefs,
+  listEnglishPhoneVoices,
   playDenzelSpeech,
+  saveDenzelVoicePrefs,
   stopDenzelSpeech,
   subscribeDenzelSpeechPhase,
   unlockDenzelPlaybackAudio,
@@ -59,11 +65,34 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
   const [applyFeedback, setApplyFeedback] = useState('');
   const [voiceHint, setVoiceHint] = useState('');
   const [speechPhase, setSpeechPhase] = useState<DenzelSpeechPhase>(() => getDenzelSpeechPhase());
+  const [voicePrefs, setVoicePrefs] = useState<DenzelVoicePrefs>(() => getDenzelVoicePrefs());
+  const [phoneVoices, setPhoneVoices] = useState<DenzelPhoneVoiceOption[]>(() =>
+    listEnglishPhoneVoices()
+  );
 
   useEffect(() => {
     setSpeechPhase(getDenzelSpeechPhase());
     return subscribeDenzelSpeechPhase(setSpeechPhase);
   }, []);
+
+  useEffect(() => {
+    if (!open || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const refresh = () => setPhoneVoices(listEnglishPhoneVoices());
+    refresh();
+    const synth = window.speechSynthesis;
+    synth.addEventListener?.('voiceschanged', refresh);
+    return () => {
+      synth.removeEventListener?.('voiceschanged', refresh);
+    };
+  }, [open]);
+
+  const updateVoicePrefs = (patch: Partial<DenzelVoicePrefs>) => {
+    setVoicePrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveDenzelVoicePrefs(next);
+      return next;
+    });
+  };
 
   const syncFromStorage = () => {
     setMemory(loadDenzelMemoryList());
@@ -258,6 +287,51 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
             {voiceHint}
           </p>
         )}
+        <div className="pt-1.5 border-t border-slate-100 dark:border-slate-700/70 space-y-1.5">
+          <div className="flex items-center gap-1.5">
+            <label htmlFor="denzel-voice-select" className="text-[10px] font-bold text-slate-500 dark:text-slate-400 shrink-0">
+              Voice
+            </label>
+            <select
+              id="denzel-voice-select"
+              value={voicePrefs.voiceURI}
+              onChange={(e) => updateVoicePrefs({ voiceURI: e.target.value })}
+              className="flex-1 min-w-0 min-h-[34px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-base sm:text-[11px] font-semibold text-slate-800 dark:text-slate-100"
+            >
+              <option value="">Auto (Best UK Male)</option>
+              {phoneVoices.map((v) => (
+                <option key={v.voiceURI} value={v.voiceURI}>
+                  {v.name} ({v.lang})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="grid grid-cols-3 gap-1">
+            {(
+              [
+                { id: 'cheerful', label: 'Cheerful' },
+                { id: 'normal', label: 'Normal' },
+                { id: 'calm', label: 'Calm' },
+              ] as Array<{ id: DenzelVoiceStyle; label: string }>
+            ).map((opt) => {
+              const active = voicePrefs.style === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => updateVoicePrefs({ style: opt.id })}
+                  className={`min-h-[32px] rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#162d4b] dark:bg-amber-500 text-white dark:text-slate-950'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </div>
 
       {/* Section 1: Confirmed Weekly Work Templates (Saved strictly on Send PDF) */}
@@ -379,7 +453,7 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
             onChange={(e) => setWrongInput(e.target.value)}
             placeholder="Heard / wrong..."
             aria-label="Wrong or misheard phrase"
-            className="min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium"
+            className="min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-base sm:text-xs font-medium"
           />
           <input
             type="text"
@@ -391,7 +465,7 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
             }}
             placeholder="Always mean..."
             aria-label="Correct value"
-            className="min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium"
+            className="min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-base sm:text-xs font-medium"
           />
           <button
             type="button"
@@ -463,7 +537,7 @@ export const PaperDenzelBrainContent: React.FC<PaperDenzelBrainContentProps> = (
             }}
             placeholder="e.g. Foreman at Hull is always Tomas"
             aria-label="Add rule to Denzel memory"
-            className="flex-1 min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium"
+            className="flex-1 min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-base sm:text-xs font-medium"
           />
           <button
             type="button"

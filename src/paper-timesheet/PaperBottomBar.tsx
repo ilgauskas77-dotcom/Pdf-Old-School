@@ -99,6 +99,22 @@ const PaperBottomBarInner: React.FC<PaperBottomBarProps> = ({
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [pickMondayOpen, setPickMondayOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [showHoldHint, setShowHoldHint] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return localStorage.getItem('spv-paper-hold-hint-dismissed-v1') !== '1';
+    } catch {
+      return false;
+    }
+  });
+  const dismissHoldHint = () => {
+    setShowHoldHint(false);
+    try {
+      localStorage.setItem('spv-paper-hold-hint-dismissed-v1', '1');
+    } catch {
+      // ignore storage errors
+    }
+  };
   const holdTimerRef = useRef<number | null>(null);
   const holdFiredRef = useRef(false);
   const lastHoldAtRef = useRef(0);
@@ -445,7 +461,7 @@ const PaperBottomBarInner: React.FC<PaperBottomBarProps> = ({
                   onChange={(e) => onUpdateSheet({ ...sheet, employee: e.target.value })}
                   placeholder="Employee name"
                   aria-label="Employee name"
-                  className="min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-medium"
+                  className="min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-base sm:text-sm font-medium"
                 />
                 <input
                   type="text"
@@ -454,7 +470,7 @@ const PaperBottomBarInner: React.FC<PaperBottomBarProps> = ({
                   onChange={(e) => onUpdateSheet({ ...sheet, foreman: e.target.value })}
                   placeholder="Foreman name"
                   aria-label="Foreman name"
-                  className="min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-medium"
+                  className="min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-base sm:text-sm font-medium"
                 />
               </div>
 
@@ -688,6 +704,23 @@ const PaperBottomBarInner: React.FC<PaperBottomBarProps> = ({
         </div>
       )}
 
+      {/* One-time dismissible tip bar for long-press actions */}
+      {showHoldHint && !activeMenu && (
+        <div className="fixed left-1/2 -translate-x-1/2 z-40 bottom-[calc(4.05rem+env(safe-area-inset-bottom,0px))] max-w-[92vw] rounded-full bg-slate-900/92 dark:bg-slate-800/95 text-white px-3 py-1.5 shadow-lg flex items-center gap-2 border border-white/10">
+          <span className="text-[11px] font-semibold whitespace-nowrap">
+            Hold any button for more options
+          </span>
+          <button
+            type="button"
+            onClick={dismissHoldHint}
+            aria-label="Dismiss tip"
+            className="w-5 h-5 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer shrink-0"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        </div>
+      )}
+
       {/* 5-Button One-Handed Ergonomic Thumb Bottom Bar */}
       <nav
         aria-label="Paper Timesheet controls"
@@ -721,12 +754,13 @@ const PaperBottomBarInner: React.FC<PaperBottomBarProps> = ({
                 onOpenSites?.();
               }
             )}
-            className={`touch-none select-none [&>*]:pointer-events-none active:scale-95 h-full min-h-[44px] rounded-xl flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-all ${
+            className={`relative touch-none select-none [&>*]:pointer-events-none active:scale-95 h-full min-h-[44px] rounded-xl flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-all ${
               activeMenu === 'week' || sitesOpen
                 ? 'text-[#162d4b] dark:text-amber-400 bg-slate-100/80 dark:bg-slate-800/80'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
+            <span aria-hidden="true" className="absolute top-1.5 right-2.5 w-1 h-1 rounded-full bg-current opacity-35" />
             <Calendar className="w-[19px] h-[19px]" />
             <span className="text-[10px] font-bold tracking-tight leading-none whitespace-nowrap">
               Week
@@ -759,6 +793,7 @@ const PaperBottomBarInner: React.FC<PaperBottomBarProps> = ({
                   : 'text-slate-500 dark:text-slate-400'
             }`}
           >
+            <span aria-hidden="true" className="absolute top-1.5 right-2.5 w-1 h-1 rounded-full bg-current opacity-35" />
             <Undo2 className="w-[19px] h-[19px]" />
             <span className="text-[10px] font-bold tracking-tight leading-none whitespace-nowrap">
               {undoCount > 0 ? `Undo (${undoCount})` : 'Clear'}
@@ -791,7 +826,7 @@ const PaperBottomBarInner: React.FC<PaperBottomBarProps> = ({
             className="touch-none select-none [&>*]:pointer-events-none active:scale-95 h-full min-h-[44px] flex items-center justify-center cursor-pointer transition-transform"
           >
             <span
-              className={`h-11 min-w-[74px] px-4 rounded-2xl flex items-center justify-center shadow-sm transition-colors ${
+              className={`relative h-11 min-w-[74px] px-4 rounded-2xl flex items-center justify-center shadow-sm transition-colors ${
                 missingCount === 0
                   ? `bg-emerald-600 hover:bg-emerald-500 text-white ${
                       activeMenu === 'pdf' ? 'ring-2 ring-emerald-300 dark:ring-emerald-400' : ''
@@ -803,6 +838,7 @@ const PaperBottomBarInner: React.FC<PaperBottomBarProps> = ({
                     }`
               }`}
             >
+              <span aria-hidden="true" className="absolute top-1.5 right-2 w-1 h-1 rounded-full bg-current opacity-40" />
               <span className="text-xs font-extrabold tracking-tight leading-none whitespace-nowrap">
                 {missingCount === 0 ? 'Share' : 'Check'}
               </span>
@@ -823,12 +859,13 @@ const PaperBottomBarInner: React.FC<PaperBottomBarProps> = ({
                 onResetZoom();
               }
             )}
-            className={`touch-none select-none [&>*]:pointer-events-none active:scale-95 h-full min-h-[44px] rounded-xl flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-all ${
+            className={`relative touch-none select-none [&>*]:pointer-events-none active:scale-95 h-full min-h-[44px] rounded-xl flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-all ${
               isZoomed
                 ? 'text-[#162d4b] dark:text-amber-400 bg-slate-100/80 dark:bg-slate-800/80'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
+            <span aria-hidden="true" className="absolute top-1.5 right-2.5 w-1 h-1 rounded-full bg-current opacity-35" />
             {isZoomed ? (
               <ZoomOut className="w-[19px] h-[19px] -scale-x-100" />
             ) : (
@@ -853,12 +890,13 @@ const PaperBottomBarInner: React.FC<PaperBottomBarProps> = ({
                 onOpenWorks?.();
               }
             )}
-            className={`touch-none select-none [&>*]:pointer-events-none active:scale-95 h-full min-h-[44px] rounded-xl flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-all ${
+            className={`relative touch-none select-none [&>*]:pointer-events-none active:scale-95 h-full min-h-[44px] rounded-xl flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-all ${
               toolsOpen && !sitesOpen
                 ? 'text-[#162d4b] dark:text-amber-400 bg-slate-100/80 dark:bg-slate-800/80'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
+            <span aria-hidden="true" className="absolute top-1.5 right-2.5 w-1 h-1 rounded-full bg-current opacity-35" />
             <Wrench className="w-[19px] h-[19px]" />
             <span className="text-[10px] font-bold tracking-tight leading-none whitespace-nowrap">
               Tools

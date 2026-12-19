@@ -25,9 +25,7 @@ import {
   blankPaperRow,
   buildLearnedPatternsFromHistory,
   calculatePaperDayHours,
-  clearDenzelOfflineQueue,
   clonePaperSheet,
-  enqueueDenzelOfflineCommand,
   formatHoursDisplay,
   formatLodgeOnBlur,
   formatLongDate,
@@ -36,15 +34,20 @@ import {
   loadDenzelChatHistory,
   loadDenzelCorrections,
   loadDenzelMemoryList,
-  loadDenzelOfflineQueue,
   loadDenzelWeeklyTemplates,
   loadPaperSitePresets,
   loadPaperWorkCategories,
   normalizeSiteLocation,
   recordDenzelCorrection,
-  removeDenzelOfflineCommand,
   saveDenzelMemoryList,
 } from './storage';
+import {
+  clearOfflineQueueDb,
+  enqueueOfflineCommandDb,
+  loadOfflineQueueDb,
+  removeOfflineCommandDb,
+} from './denzelOfflineDb';
+import { matchLocalDenzelCommand } from './denzelLocalCommands';
 import {
   type DenzelSpeechPhase,
   getDenzelSpeechPhase,
@@ -70,7 +73,7 @@ const TOP_SAFE = 58;
 const FALLBACK_BOTTOM_SAFE = 122;
 const EDGE_MARGIN = 18;
 
-type OrbPhase = 'idle' | 'recording' | 'grafting' | 'sorted';
+type OrbPhase = 'idle' | 'starting' | 'recording' | 'grafting' | 'sorted';
 
 interface OrbPosition {
   x: number;
@@ -911,15 +914,18 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
   onOpenBrain,
 }) => {
   const [pos, setPos] = useState<OrbPosition>(() => loadInitialOrbPosition());
+  const [viewportSize, setViewportSize] = useState<{ vw: number; vh: number }>(() => ({
+    vw: typeof window !== 'undefined' ? window.innerWidth : 360,
+    vh: typeof window !== 'undefined' ? window.innerHeight : 760,
+  }));
   const [dragging, setDragging] = useState(false);
   const [orbPhase, setOrbPhase] = useState<OrbPhase>('idle');
+  const [thinkingStage, setThinkingStage] = useState<'hearing' | 'grafting' | 'backup'>('grafting');
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [cooldownSeconds, setCooldownSeconds] = useState(0);
   const [resultToast, setResultToast] = useState<ResultToastState | null>(null);
   const [memory, setMemory] = useState<string[]>(() => loadDenzelMemoryList());
-  const [offlineQueue, setOfflineQueue] = useState<QueuedDenzelCommand[]>(() =>
-    loadDenzelOfflineQueue()
-  );
+  const [offlineQueue, setOfflineQueue] = useState<QueuedDenzelCommand[]>([]);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator === 'undefined' ? true : navigator.onLine
   );
@@ -975,7 +981,9 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
   cooldownSecondsRef.current = cooldownSeconds;
   const abortControllerRef = useRef<AbortController | null>(null);
   const abortReasonRef = useRef<'user' | 'timeout' | null>(null);
+  const stageTimersRef = useRef<number[]>([]);
   const pendingRetryPayloadRef = useRef<{
+    audioBlob?: Blob;
     audioBase64?: string;
     audioMimeType?: string;
     text?: string;
@@ -1140,11 +1148,19 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
     setIosAudioSessionType('playback');
   };
 
+  const clearStageTimers = () => {
+    for (const id of stageTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    stageTimersRef.current = [];
+  };
+
   const clearTimers = () => {
     if (toastDismissTimerRef.current !== null) {
       window.clearTimeout(toastDismissTimerRef.current);
       toastDismissTimerRef.current = null;
     }
+    clearStageTimers();
   };
 
   const cancelVoiceHoldTimer = () => {
@@ -1210,12 +1226,21 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
   }, []);
 
   useEffect(() => {
+    let active = true;
+    void loadOfflineQueueDb().then((items) => {
+      if (active) setOfflineQueue(items);
+    });
     const onBrainUpdate = () => {
       setMemory(loadDenzelMemoryList());
-      setOfflineQueue(loadDenzelOfflineQueue());
+      void loadOfflineQueueDb().then((items) => {
+        if (active) setOfflineQueue(items);
+      });
     };
     window.addEventListener(DENZEL_BRAIN_UPDATED_EVENT, onBrainUpdate);
-    return () => window.removeEventListener(DENZEL_BRAIN_UPDATED_EVENT, onBrainUpdate);
+    return () => {
+      active = false;
+      window.removeEventListener(DENZEL_BRAIN_UPDATED_EVENT, onBrainUpdate);
+    };
   }, []);
 
   useEffect(() => {
@@ -1263,6 +1288,7 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
     const rafId = window.requestAnimationFrame(alignDefault);
     const lateTimer = window.setTimeout(alignDefault, 180);
     const onResize = () => {
+      setViewportSize({ vw: window.innerWidth, vh: window.innerHeight });
       if (!hasCustomPosRef.current) {
         setPos(computeDefaultOrbPosition());
       } else {
@@ -1273,10 +1299,12 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
       }
     };
     window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
     return () => {
       window.cancelAnimationFrame(rafId);
       window.clearTimeout(lateTimer);
       window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
     };
   }, [visible]);
 
@@ -1379,12 +1407,25 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
     setTypePromptOpen(true);
   };
 
-  const queueOfflinePayload = (payload: {
+  const queueOfflinePayload = async (payload: {
+    audioBlob?: Blob;
     audioBase64?: string;
     audioMimeType?: string;
     text?: string;
   }) => {
-    const nextQueue = enqueueDenzelOfflineCommand(payload);
+    let audioBase64 = payload.audioBase64;
+    if (!audioBase64 && payload.audioBlob) {
+      try {
+        audioBase64 = await blobToBase64(payload.audioBlob);
+      } catch {
+        audioBase64 = undefined;
+      }
+    }
+    const nextQueue = await enqueueOfflineCommandDb({
+      text: payload.text,
+      audioBase64,
+      audioMimeType: payload.audioMimeType,
+    });
     setOfflineQueue(nextQueue);
     const msg = `No signal, bab — saved offline (#${nextQueue.length}). I'll send it straight through once signal comes back!`;
     showToast({
@@ -1400,23 +1441,88 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
   };
 
   const sendToDenzel = async (payload: {
+    audioBlob?: Blob;
     audioBase64?: string;
     audioMimeType?: string;
     text?: string;
     queueItemId?: string;
   }): Promise<boolean> => {
+    // Instant local zero-latency execution (works offline too!)
+    if (payload.text && !payload.audioBlob && !payload.audioBase64) {
+      const localMatch = matchLocalDenzelCommand(payload.text, sheetRef.current);
+      if (localMatch) {
+        clearTimers();
+        setTypePromptOpen(false);
+        pendingRetryPayloadRef.current = null;
+        if (payload.queueItemId) {
+          setOfflineQueue(await removeOfflineCommandDb(payload.queueItemId));
+        }
+        hapticTap(16);
+        setPhaseSync('sorted');
+        if (localMatch.kind === 'action') {
+          setResultToast(null);
+          if (localMatch.action === 'check') onOpenCheck();
+          else if (localMatch.action === 'preview') onPreviewPdf();
+          else if (localMatch.action === 'share') onSharePdf();
+          else if (localMatch.action === 'signature') onOpenSignature();
+          else if (localMatch.action === 'undo' && undoCount > 0) onUndo();
+          return true;
+        }
+        onUpdateSheet(localMatch.nextSheet);
+        appendDenzelChatTurns([
+          { role: 'user', text: payload.text.slice(0, 180), timestamp: Date.now() },
+          {
+            role: 'denzel',
+            text: localMatch.reply,
+            summary: localMatch.changes.join('; '),
+            timestamp: Date.now() + 1,
+          },
+        ]);
+        showToast(
+          {
+            id: Date.now(),
+            title: 'Denzel sorted',
+            reply: localMatch.reply,
+            transcript: payload.text,
+            changes: localMatch.changes,
+            conflicts: [],
+            conflictStatus: 'kept',
+            action: 'none',
+            canUndo: true,
+            isSortedSuccess: true,
+          },
+          4500
+        );
+        return true;
+      }
+    }
+
     pendingRetryPayloadRef.current = payload;
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       setPhaseSync('idle');
       if (!payload.queueItemId) {
-        queueOfflinePayload(payload);
+        void queueOfflinePayload(payload);
       }
       return false;
     }
 
     setPhaseSync('grafting');
     clearTimers();
+    const hasAudio = Boolean(payload.audioBlob || payload.audioBase64);
+    setThinkingStage(hasAudio ? 'hearing' : 'grafting');
+    if (hasAudio) {
+      stageTimersRef.current.push(
+        window.setTimeout(() => {
+          if (phaseRef.current === 'grafting') setThinkingStage('grafting');
+        }, 1800)
+      );
+    }
+    stageTimersRef.current.push(
+      window.setTimeout(() => {
+        if (phaseRef.current === 'grafting') setThinkingStage('backup');
+      }, 7000)
+    );
     setResultToast(null);
     setTypePromptOpen(false);
 
@@ -1471,27 +1577,42 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
         nextWeek_plus1: formatLongDate(getMondayIso(1)),
       };
 
-      const res = await fetch('/api/assistant/parse', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          audioBase64: payload.audioBase64,
-          audioMimeType: payload.audioMimeType,
-          text: payload.text,
-          sheet: sheetRef.current,
-          lastSavedWeek: hasLastSavedContent ? lastSaved ?? undefined : undefined,
-          sheetStatus: sheetStatusRef.current,
-          mondayDates,
-          sitePresets,
-          workPresets,
-          memory: memoryRef.current,
-          corrections,
-          weeklyTemplates,
-          recentTurns,
-          learnedPatterns,
-        }),
-      });
+      const requestPayload = {
+        audioBase64: payload.audioBlob ? undefined : payload.audioBase64,
+        audioMimeType: payload.audioMimeType,
+        text: payload.text,
+        sheet: sheetRef.current,
+        lastSavedWeek: hasLastSavedContent ? lastSaved ?? undefined : undefined,
+        sheetStatus: sheetStatusRef.current,
+        mondayDates,
+        sitePresets,
+        workPresets,
+        memory: memoryRef.current,
+        corrections,
+        weeklyTemplates,
+        recentTurns,
+        learnedPatterns,
+      };
+
+      let res: Response;
+      if (payload.audioBlob) {
+        const form = new FormData();
+        form.append('payload', JSON.stringify(requestPayload));
+        const ext = (payload.audioMimeType || 'audio/webm').includes('mp4') ? 'm4a' : 'webm';
+        form.append('audio', payload.audioBlob, `voice.${ext}`);
+        res = await fetch('/api/assistant/parse', {
+          method: 'POST',
+          signal: controller.signal,
+          body: form,
+        });
+      } else {
+        res = await fetch('/api/assistant/parse', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify(requestPayload),
+        });
+      }
 
       const data = (await res.json().catch(() => ({}))) as AssistantApiResponse;
       if (!res.ok) {
@@ -1504,7 +1625,7 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
       }
 
       if (payload.queueItemId) {
-        setOfflineQueue(removeDenzelOfflineCommand(payload.queueItemId));
+        setOfflineQueue(await removeOfflineCommandDb(payload.queueItemId));
       }
       pendingRetryPayloadRef.current = null;
 
@@ -1723,7 +1844,23 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
             isChat: true,
           });
         } else {
-          setResultToast(null);
+          showToast(
+            {
+              id: Date.now(),
+              title: 'Denzel sorted',
+              reply: replyText,
+              transcript: transcriptText || undefined,
+              changes,
+              conflicts: [],
+              conflictStatus: 'kept',
+              action,
+              canUndo: changed,
+              isSortedSuccess: true,
+              defaultWrongHint: firstPatch?.value || transcriptText,
+              defaultFieldHint: firstPatch?.fieldLabel || 'Work / Site',
+            },
+            4500
+          );
         }
       }
       return true;
@@ -1754,7 +1891,7 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
         (typeof navigator !== 'undefined' && !navigator.onLine) || err instanceof TypeError;
       if (isNetworkFailure) {
         if (!payload.queueItemId) {
-          queueOfflinePayload(payload);
+          void queueOfflinePayload(payload);
         }
         return false;
       }
@@ -1776,6 +1913,7 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
       return false;
     } finally {
       window.clearTimeout(timeoutId);
+      clearStageTimers();
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
       }
@@ -1785,9 +1923,15 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
   const flushOfflineQueue = async () => {
     if (isSyncingQueueRef.current) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-    if (phaseRef.current === 'recording' || phaseRef.current === 'grafting') return;
+    if (
+      phaseRef.current === 'starting' ||
+      phaseRef.current === 'recording' ||
+      phaseRef.current === 'grafting'
+    ) {
+      return;
+    }
 
-    const pending = loadDenzelOfflineQueue();
+    const pending = await loadOfflineQueueDb();
     if (pending.length === 0) return;
 
     isSyncingQueueRef.current = true;
@@ -1806,7 +1950,7 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
     } finally {
       isSyncingQueueRef.current = false;
       setIsSyncingQueue(false);
-      setOfflineQueue(loadDenzelOfflineQueue());
+      setOfflineQueue(await loadOfflineQueueDb());
     }
   };
 
@@ -1820,15 +1964,16 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
     };
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
-    if (navigator.onLine && loadDenzelOfflineQueue().length > 0) {
-      const t = window.setTimeout(() => void flushOfflineQueue(), 900);
-      return () => {
-        window.clearTimeout(t);
-        window.removeEventListener('online', handleOnline);
-        window.removeEventListener('offline', handleOffline);
-      };
+    let t: number | null = null;
+    if (navigator.onLine) {
+      void loadOfflineQueueDb().then((items) => {
+        if (items.length > 0) {
+          t = window.setTimeout(() => void flushOfflineQueue(), 900);
+        }
+      });
     }
     return () => {
+      if (t !== null) window.clearTimeout(t);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
@@ -1838,14 +1983,25 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
     if (recordingModeRef.current !== 'handsfree' || autoStopTriggeredRef.current) {
       return false;
     }
-    if (hasSpokenRef.current && now - lastSpeechAtRef.current >= 2000) {
+    if (hasSpokenRef.current && now - lastSpeechAtRef.current >= 1350) {
       autoStopTriggeredRef.current = true;
       void handleStopRecordingAndRun();
       return true;
     }
-    if (!hasSpokenRef.current && now - recordingStartedAtRef.current >= 3000) {
+    if (!hasSpokenRef.current && now - recordingStartedAtRef.current >= 3200) {
       autoStopTriggeredRef.current = true;
-      void handleStopRecordingAndRun();
+      cancelActiveRecording();
+      showToast({
+        id: Date.now(),
+        title: 'Sorry, bab · No speech heard',
+        reply: "Didn't catch a peep, bab — tap and speak again!",
+        changes: [],
+        conflicts: [],
+        conflictStatus: 'kept',
+        action: 'none',
+        canUndo: false,
+        isRepeat: true,
+      });
       return true;
     }
     return false;
@@ -2145,6 +2301,7 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
     const unlockedCtx = ensureUnlockedAudioContext();
     setIosAudioSessionType('play-and-record');
     startingRecordingRef.current = true;
+    setPhaseSync('starting');
     try {
       let stream: MediaStream;
       try {
@@ -2306,8 +2463,7 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
     }
 
     try {
-      const base64 = await blobToBase64(blob);
-      await sendToDenzel({ audioBase64: base64, audioMimeType: finalMime });
+      await sendToDenzel({ audioBlob: blob, audioMimeType: finalMime });
     } catch (err) {
       setPhaseSync('idle');
       showToast({
@@ -2348,6 +2504,9 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
       void startRecording('handsfree');
       return;
     }
+    if (orbPhase === 'starting') {
+      return;
+    }
     if (orbPhase === 'recording') {
       void handleStopRecordingAndRun();
       return;
@@ -2383,9 +2542,11 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
     setResultToast(null);
     setPhaseSync('sorted');
     hapticTap(14);
-    if (loadDenzelOfflineQueue().length > 0) {
-      window.setTimeout(() => void flushOfflineQueue(), 350);
-    }
+    void loadOfflineQueueDb().then((items) => {
+      if (items.length > 0) {
+        window.setTimeout(() => void flushOfflineQueue(), 350);
+      }
+    });
   };
 
   const formatTimer = (secs: number) =>
@@ -2393,17 +2554,17 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
 
   if (!visible) return null;
 
-  const vw = typeof window !== 'undefined' ? window.innerWidth : 360;
-  const vh = typeof window !== 'undefined' ? window.innerHeight : 760;
+  const { vw, vh } = viewportSize;
   const openOnLeft = pos.x + ORB_SIZE / 2 > vw / 2;
   const toastPositionStyle: React.CSSProperties =
     pos.y > 190
       ? { bottom: `${Math.max(128, vh - pos.y + 12)}px` }
       : { top: `${pos.y + ORB_SIZE + 12}px` };
 
+  const isStarting = orbPhase === 'starting';
   const isRecording = orbPhase === 'recording';
   const isGrafting = orbPhase === 'grafting';
-  const isCapsule = isRecording || isGrafting;
+  const isCapsule = isStarting || isRecording || isGrafting;
   const CAPSULE_W = Math.min(192, vw - 20);
   const CAPSULE_H = 54;
   const renderY = isCapsule
@@ -2412,12 +2573,26 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
   const horizontalAnchorStyle: React.CSSProperties = openOnLeft
     ? { right: `${Math.max(10, vw - (pos.x + ORB_SIZE))}px`, left: 'auto' }
     : { left: `${Math.max(10, pos.x)}px`, right: 'auto' };
+  const capsuleEdgeOffset = openOnLeft
+    ? Math.max(10, vw - (pos.x + ORB_SIZE)) + (isCapsule ? CAPSULE_W : ORB_SIZE) + 8
+    : Math.max(10, pos.x) + (isCapsule ? CAPSULE_W : ORB_SIZE) + 8;
+  const showDirectTypePill =
+    !typePromptOpen && !isGrafting && !isStarting && capsuleEdgeOffset + 38 < vw;
+  const typePillStyle: React.CSSProperties = openOnLeft
+    ? { right: `${capsuleEdgeOffset}px`, left: 'auto', top: `${Math.round(renderY + ((isCapsule ? CAPSULE_H : ORB_SIZE) - 36) / 2)}px` }
+    : { left: `${capsuleEdgeOffset}px`, right: 'auto', top: `${Math.round(renderY + ((isCapsule ? CAPSULE_H : ORB_SIZE) - 36) / 2)}px` };
+  const thinkingLabel =
+    thinkingStage === 'hearing'
+      ? 'Hearing...'
+      : thinkingStage === 'backup'
+        ? 'Backup AI...'
+        : 'Denzel grafting...';
 
   return (
     <>
 
       {/* Floating Repeat / Chat / Warning / Conflict / Error Card */}
-      {resultToast && orbPhase !== 'recording' && orbPhase !== 'grafting' && (
+      {resultToast && orbPhase !== 'starting' && orbPhase !== 'recording' && orbPhase !== 'grafting' && (
         <div
           style={toastPositionStyle}
           className={`fixed inset-x-3 sm:left-auto sm:right-4 sm:w-[340px] z-40 rounded-2xl shadow-2xl p-3 space-y-2 border ${
@@ -2645,7 +2820,7 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
                 onChange={(e) => setFixWrong(e.target.value)}
                 placeholder="What Denzel wrote / heard"
                 aria-label="Wrong value"
-                className="w-full min-h-[34px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs"
+                className="w-full min-h-[36px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-base sm:text-xs"
               />
               <input
                 type="text"
@@ -2655,7 +2830,7 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
                 placeholder="What it should be (e.g. Tesco Express)"
                 aria-label="Correct value"
                 autoFocus
-                className="w-full min-h-[34px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-semibold"
+                className="w-full min-h-[36px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-base sm:text-xs font-semibold"
               />
               <div className="flex items-center justify-end gap-1.5">
                 <button
@@ -2839,7 +3014,7 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
             placeholder="Write message to Denzel (e.g. Mon-Thu 7-7 Tesco)..."
             aria-label="Write message to Denzel"
             autoFocus
-            className="flex-1 min-w-0 min-h-[38px] px-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#162d4b] dark:focus:ring-amber-400"
+            className="flex-1 min-w-0 min-h-[40px] px-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-base sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#162d4b] dark:focus:ring-amber-400"
           />
           <button
             type="submit"
@@ -2885,7 +3060,7 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
           <button
             type="button"
             onClick={() => {
-              clearDenzelOfflineQueue();
+              void clearOfflineQueueDb();
               setOfflineQueue([]);
             }}
             aria-label="Clear offline queue"
@@ -2894,6 +3069,24 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
             <Trash2 className="w-3 h-3" />
           </button>
         </div>
+      )}
+
+      {/* Always-accessible tiny Keyboard pill beside idle orb or recording capsule */}
+      {showDirectTypePill && (
+        <button
+          type="button"
+          onClick={() => {
+            if (isRecording) cancelActiveRecording();
+            hapticTap(10);
+            openQuietTypePrompt();
+          }}
+          style={typePillStyle}
+          title="Type message to Denzel"
+          aria-label="Type message to Denzel"
+          className="fixed z-40 w-9 h-9 rounded-full bg-white/95 dark:bg-slate-900/95 border border-slate-300/90 dark:border-slate-700 text-[#162d4b] dark:text-amber-400 shadow-lg flex items-center justify-center cursor-pointer active:scale-95 transition-all"
+        >
+          <Keyboard className="w-4 h-4" />
+        </button>
       )}
 
       {/* Draggable Hybrid Denzel Orb / Morphing Dark Recording Capsule (Tap: Hands-free + silence auto-stop · Hold: Push-to-talk · Drag: Move) */}
@@ -3023,13 +3216,15 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
         className={`fixed rounded-full select-none touch-none ${
           isRecording
             ? 'z-50 bg-slate-900 dark:bg-slate-950 text-white border border-slate-700/90 ring-4 ring-rose-500/35 px-3 flex flex-row items-center justify-between gap-2.5 cursor-pointer'
-            : isGrafting
-              ? 'z-50 bg-slate-900 dark:bg-slate-950 text-white border border-amber-400/80 ring-4 ring-amber-400/30 px-3 flex flex-row items-center justify-between gap-2 cursor-pointer'
-              : cooldownSeconds > 0
-                ? 'z-40 border-2 bg-rose-700 text-white border-rose-200 ring-4 ring-rose-500/45 flex flex-col items-center justify-center cursor-grab active:cursor-grabbing'
-                : orbPhase === 'sorted'
-                  ? 'z-40 border-2 bg-emerald-600 text-white border-white/95 ring-4 ring-emerald-400/35 flex flex-col items-center justify-center cursor-grab active:cursor-grabbing'
-                  : 'z-40 border-2 bg-[#162d4b] hover:bg-[#1e3d66] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 border-white/90 dark:border-slate-900 flex flex-col items-center justify-center cursor-grab active:cursor-grabbing'
+            : isStarting
+              ? 'z-50 bg-slate-900 dark:bg-slate-950 text-white border border-sky-400/75 ring-4 ring-sky-400/25 px-3 flex flex-row items-center justify-between gap-2 cursor-wait'
+              : isGrafting
+                ? 'z-50 bg-slate-900 dark:bg-slate-950 text-white border border-amber-400/80 ring-4 ring-amber-400/30 px-3 flex flex-row items-center justify-between gap-2 cursor-pointer'
+                : cooldownSeconds > 0
+                  ? 'z-40 border-2 bg-rose-700 text-white border-rose-200 ring-4 ring-rose-500/45 flex flex-col items-center justify-center cursor-grab active:cursor-grabbing'
+                  : orbPhase === 'sorted'
+                    ? 'z-40 border-2 bg-emerald-600 text-white border-white/95 ring-4 ring-emerald-400/35 flex flex-col items-center justify-center cursor-grab active:cursor-grabbing'
+                    : 'z-40 border-2 bg-[#162d4b] hover:bg-[#1e3d66] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 border-white/90 dark:border-slate-900 flex flex-col items-center justify-center cursor-grab active:cursor-grabbing'
         } ${
           dragging && !isCapsule
             ? 'shadow-2xl'
@@ -3070,6 +3265,21 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
               {formatTimer(recordSeconds)}
             </span>
           </>
+        ) : isStarting ? (
+          <>
+            <span
+              aria-hidden="true"
+              className="w-7 h-7 rounded-full bg-sky-400/15 border border-sky-400/45 flex items-center justify-center shrink-0 pointer-events-none"
+            >
+              <Loader2 className="w-4 h-4 text-sky-300 animate-spin" />
+            </span>
+
+            <span className="flex-1 text-center text-xs font-extrabold text-sky-100 tracking-tight whitespace-nowrap truncate pointer-events-none">
+              Starting mic...
+            </span>
+
+            <span className="w-6 h-6 shrink-0 pointer-events-none" aria-hidden="true" />
+          </>
         ) : isGrafting ? (
           <>
             <span
@@ -3080,7 +3290,7 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
             </span>
 
             <span className="flex-1 text-center text-xs font-extrabold text-amber-100 tracking-tight whitespace-nowrap truncate pointer-events-none">
-              Denzel grafting...
+              {thinkingLabel}
             </span>
 
             <span

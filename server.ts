@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import express from 'express';
@@ -778,11 +779,11 @@ function base64ToBlob(base64: string, mimeType: string): Blob {
 
 async function transcribeWithGroq(
   groqApiKey: string,
-  audioBase64: string,
+  audioBlob: Blob,
   audioMimeType: string
 ): Promise<string> {
   const form = new FormData();
-  form.append('file', base64ToBlob(audioBase64, audioMimeType), `voice.${audioExtFromMime(audioMimeType)}`);
+  form.append('file', audioBlob, `voice.${audioExtFromMime(audioMimeType)}`);
   form.append('model', GROQ_WHISPER_MODEL);
   form.append('response_format', 'verbose_json');
   form.append('timestamp_granularities[]', 'segment');
@@ -991,21 +992,64 @@ async function startServer() {
       return;
     }
 
-    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
-    const userText = sanitizeShortString(body.text, 2000);
-    const audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
-    const rawMime = typeof body.audioMimeType === 'string' ? body.audioMimeType : '';
-    const audioMimeType = audioBase64 ? normalizeAudioMimeType(rawMime) : null;
+    let body: Record<string, unknown> = {};
+    let uploadedAudioBlob: Blob | null = null;
+    let uploadedAudioMime = '';
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
 
-    if (!userText && !audioBase64) {
+    if (contentType.startsWith('multipart/form-data')) {
+      try {
+        const headers = new Headers();
+        for (const [k, v] of Object.entries(req.headers)) {
+          if (Array.isArray(v)) {
+            for (const item of v) headers.append(k, item);
+          } else if (typeof v === 'string') {
+            headers.set(k, v);
+          }
+        }
+        const formData = await new Response(Readable.toWeb(req) as BodyInit, {
+          headers,
+        }).formData();
+        const payloadField = formData.get('payload');
+        if (typeof payloadField === 'string' && payloadField.trim()) {
+          const parsedPayload = JSON.parse(payloadField) as unknown;
+          if (parsedPayload && typeof parsedPayload === 'object') {
+            body = parsedPayload as Record<string, unknown>;
+          }
+        }
+        const audioField = formData.get('audio');
+        if (audioField && typeof audioField !== 'string' && audioField.size > 0) {
+          uploadedAudioBlob = audioField;
+          uploadedAudioMime = audioField.type || String(body.audioMimeType || '');
+        }
+      } catch {
+        res.status(400).json({ error: 'Invalid multipart upload.' });
+        return;
+      }
+    } else if (req.body && typeof req.body === 'object') {
+      body = req.body as Record<string, unknown>;
+    }
+
+    const userText = sanitizeShortString(body.text, 2000);
+    let audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+    const rawMime = uploadedAudioMime || (typeof body.audioMimeType === 'string' ? body.audioMimeType : '');
+    const audioMimeType = uploadedAudioBlob || audioBase64 ? normalizeAudioMimeType(rawMime) : null;
+
+    if (!userText && !audioBase64 && !uploadedAudioBlob) {
       res.status(400).json({ error: 'Please record a voice command.' });
       return;
     }
 
-    if (audioBase64 && (!audioMimeType || audioBase64.length > 8_000_000)) {
+    if (
+      (uploadedAudioBlob && (!audioMimeType || uploadedAudioBlob.size > 6_000_000)) ||
+      (audioBase64 && (!audioMimeType || audioBase64.length > 8_000_000))
+    ) {
       res.status(400).json({ error: 'Invalid or oversized audio recording.' });
       return;
     }
+
+    const audioBlobForGroq =
+      uploadedAudioBlob ?? (audioBase64 && audioMimeType ? base64ToBlob(audioBase64, audioMimeType) : null);
 
     try {
       const sitePresets = Array.isArray(body.sitePresets)
@@ -1356,8 +1400,8 @@ RULES:
 
       if (groqApiKey) {
         try {
-          if (audioBase64 && audioMimeType) {
-            spokenTranscript = await transcribeWithGroq(groqApiKey, audioBase64, audioMimeType);
+          if (audioBlobForGroq && audioMimeType) {
+            spokenTranscript = await transcribeWithGroq(groqApiKey, audioBlobForGroq, audioMimeType);
             if (!spokenTranscript && !userText) {
               res.json({
                 understood: false,
@@ -1407,6 +1451,10 @@ RULES:
 
         const parts: Array<{ inlineData: { mimeType: string; data: string } } | { text: string }> =
           [];
+        if (uploadedAudioBlob && !audioBase64 && audioMimeType) {
+          const ab = await uploadedAudioBlob.arrayBuffer();
+          audioBase64 = Buffer.from(ab).toString('base64');
+        }
         if (audioBase64 && audioMimeType) {
           parts.push({
             inlineData: {

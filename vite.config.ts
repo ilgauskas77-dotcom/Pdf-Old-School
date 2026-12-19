@@ -21,7 +21,6 @@ export default defineConfig({
         'icons/paper-sheet-192.png',
         'icons/paper-sheet-512.png',
         'icons/paper-sheet-maskable-576.png',
-        'assets/SPV-Blank-Timesheet.pdf',
         'assets/font-regular.otf',
         'assets/font-bold.otf',
         'assets/layout.json',
@@ -58,11 +57,25 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,otf,json,pdf,mjs}'],
-        maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,otf,json,mjs}'],
+        maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
         navigateFallback: 'index.html',
         navigateFallbackDenylist: [/^\/api\//],
         runtimeCaching: [
+          {
+            urlPattern: /\/assets\/.*\.pdf$/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'pdf-assets-cache',
+              expiration: {
+                maxEntries: 6,
+                maxAgeSeconds: 60 * 60 * 24 * 90,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
           {
             urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
             handler: 'CacheFirst',
@@ -94,8 +107,7 @@ export default defineConfig({
         ],
       },
       devOptions: {
-        enabled: true,
-        type: 'module',
+        enabled: false,
       },
     }),
   ],

@@ -1,11 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Briefcase,
   Calendar,
   Check,
+  ChevronRight,
   Clock,
   Copy,
   Eraser,
+  History,
   MapPin,
   PenTool,
   Sparkles,
@@ -37,8 +39,11 @@ interface PaperCardViewProps {
   onOpenSignature: () => void;
   onOpenSitesForDay: (dayIndex: number) => void;
   onOpenWorksForDay: (dayIndex: number, slot: 'amWork' | 'pmWork') => void;
+  hasLastWeek?: boolean;
+  onCopyLastWeek?: () => void;
 }
 
+const SELECTED_DAY_STORAGE_KEY = 'spv-paper-card-selected-day-v1';
 const START_CHIPS = ['07:00', '07:30', '08:00'] as const;
 const FINISH_CHIPS = ['16:30', '18:00', '19:00'] as const;
 
@@ -53,8 +58,20 @@ const PaperCardViewInner: React.FC<PaperCardViewProps> = ({
   onOpenSignature,
   onOpenSitesForDay,
   onOpenWorksForDay,
+  hasLastWeek = false,
+  onCopyLastWeek,
 }) => {
   const [selectedDay, setSelectedDay] = useState<number>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const saved = Number(sessionStorage.getItem(SELECTED_DAY_STORAGE_KEY));
+        if (Number.isInteger(saved) && saved >= 0 && saved <= 6) {
+          return saved;
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
     const firstIncomplete = sheet.days.findIndex((d, idx) => {
       if (idx >= 5) return false;
       return !d.start.trim() || !d.finish.trim() || !d.location.trim() || !d.amWork.trim();
@@ -64,6 +81,16 @@ const PaperCardViewInner: React.FC<PaperCardViewProps> = ({
   const [copyToast, setCopyToast] = useState('');
   const [multiCopyOpen, setMultiCopyOpen] = useState(false);
   const [copyTargets, setCopyTargets] = useState<number[]>([]);
+  const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      sessionStorage.setItem(SELECTED_DAY_STORAGE_KEY, String(selectedDay));
+    } catch {
+      // ignore storage errors
+    }
+  }, [selectedDay]);
 
   const totals = computePaperAppTotals(sheet);
   const row = sheet.days[selectedDay] ?? blankPaperRow();
@@ -239,6 +266,68 @@ const PaperCardViewInner: React.FC<PaperCardViewProps> = ({
     return complete ? 'complete' : 'partial';
   };
 
+  const isEmptyWeek = sheet.days.every(
+    (d) =>
+      !d.offLabel &&
+      !d.start.trim() &&
+      !d.finish.trim() &&
+      !d.lodge.trim() &&
+      !d.hours.trim() &&
+      !d.location.trim() &&
+      !d.amWork.trim() &&
+      !d.pmWork.trim()
+  );
+
+  const handleApplyStandardStarter = () => {
+    const next = clonePaperSheet(sheet);
+    for (let i = 0; i < 5; i++) {
+      const start = '07:00';
+      const finish = i < 4 ? '19:00' : '16:30';
+      const lodge = i < 4 ? '£50' : '';
+      next.days[i] = {
+        ...next.days[i],
+        start,
+        finish,
+        lodge,
+        hours: calculatePaperDayHours(start, finish),
+      };
+    }
+    next.totalHours = '';
+    next.totalLodge = '';
+    onCommitSheet(next);
+    showQuickCopyNote('Standard Mon–Fri filled');
+  };
+
+  const handleJumpNextDay = () => {
+    for (let offset = 1; offset <= 7; offset++) {
+      const candidate = (selectedDay + offset) % 7;
+      if (candidate < 5 && dayStatus(sheet.days[candidate], candidate) !== 'complete') {
+        setSelectedDay(candidate);
+        return;
+      }
+    }
+    setSelectedDay((selectedDay + 1) % 7);
+  };
+
+  const handleCardTouchStart = (e: React.TouchEvent<HTMLElement>) => {
+    const t = e.touches[0];
+    if (!t) return;
+    swipeStartRef.current = { x: t.clientX, y: t.clientY };
+  };
+
+  const handleCardTouchEnd = (e: React.TouchEvent<HTMLElement>) => {
+    const origin = swipeStartRef.current;
+    swipeStartRef.current = null;
+    const t = e.changedTouches[0];
+    if (!origin || !t) return;
+    const dx = t.clientX - origin.x;
+    const dy = t.clientY - origin.y;
+    if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+      if (dx < 0 && selectedDay < 6) setSelectedDay(selectedDay + 1);
+      else if (dx > 0 && selectedDay > 0) setSelectedDay(selectedDay - 1);
+    }
+  };
+
   return (
     <div className="flex-1 min-h-0 overflow-y-auto px-2.5 sm:px-4 pt-2.5 pb-24 mb-[calc(58px+env(safe-area-inset-bottom,0px))]">
       <div className="max-w-xl mx-auto space-y-2.5">
@@ -257,7 +346,7 @@ const PaperCardViewInner: React.FC<PaperCardViewProps> = ({
                 onBlur={onFieldBlur}
                 onChange={(e) => onUpdateSheetTyping({ ...sheet, employee: e.target.value })}
                 placeholder="Full name"
-                className="w-full min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 text-xs font-semibold text-slate-900 dark:text-white"
+                className="w-full min-h-[40px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 text-base sm:text-xs font-semibold text-slate-900 dark:text-white"
               />
             </div>
             <div>
@@ -272,7 +361,7 @@ const PaperCardViewInner: React.FC<PaperCardViewProps> = ({
                 onBlur={onFieldBlur}
                 onChange={(e) => onUpdateSheetTyping({ ...sheet, foreman: e.target.value })}
                 placeholder="Foreman name"
-                className="w-full min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 text-xs font-semibold text-slate-900 dark:text-white"
+                className="w-full min-h-[40px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 text-base sm:text-xs font-semibold text-slate-900 dark:text-white"
               />
             </div>
           </div>
@@ -319,6 +408,30 @@ const PaperCardViewInner: React.FC<PaperCardViewProps> = ({
           </div>
         </section>
 
+        {/* Empty-week 1-tap starter strip */}
+        {isEmptyWeek && (
+          <div className={`grid gap-2 ${hasLastWeek && onCopyLastWeek ? 'grid-cols-2' : 'grid-cols-1'}`}>
+            <button
+              type="button"
+              onClick={handleApplyStandardStarter}
+              className="min-h-[42px] px-3 rounded-xl bg-[#162d4b] hover:bg-[#1e3d66] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
+            >
+              <Clock className="w-3.5 h-3.5 shrink-0" />
+              <span>Standard Mon–Fri</span>
+            </button>
+            {hasLastWeek && onCopyLastWeek && (
+              <button
+                type="button"
+                onClick={onCopyLastWeek}
+                className="min-h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
+              >
+                <History className="w-3.5 h-3.5 shrink-0 text-[#162d4b] dark:text-amber-400" />
+                <span>Copy last week</span>
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Mon-Sun Quick Day Selector */}
         <div className="grid grid-cols-7 gap-1">
           {PAPER_SHORT_DAYS.map((short, idx) => {
@@ -362,65 +475,82 @@ const PaperCardViewInner: React.FC<PaperCardViewProps> = ({
           })}
         </div>
 
-        {/* Active Day Card */}
-        <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm p-3.5 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <h2 className="text-base font-extrabold text-slate-900 dark:text-white truncate">
-                {dayName}
-              </h2>
-              {row.hours.trim() && (
-                <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-xs font-extrabold tabular-nums">
-                  {row.hours}
-                </span>
-              )}
-              {copyToast && (
+        {/* Active Day Card (supports horizontal swipe left/right between days) */}
+        <section
+          onTouchStart={handleCardTouchStart}
+          onTouchEnd={handleCardTouchEnd}
+          className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm p-3.5 space-y-3"
+        >
+          <div className="space-y-2">
+            {/* Row 1: Day title + hours + quick feedback */}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <h2 className="text-base font-extrabold text-slate-900 dark:text-white truncate">
+                  {dayName}
+                </h2>
+                {row.hours.trim() && (
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-xs font-extrabold tabular-nums">
+                    {row.hours}
+                  </span>
+                )}
+              </div>
+              {copyToast ? (
                 <span className="text-[11px] font-bold text-sky-700 dark:text-sky-400 truncate">
                   {copyToast}
                 </span>
+              ) : (
+                <span className="text-[10px] font-semibold text-slate-400 shrink-0">
+                  Swipe day ←→
+                </span>
               )}
             </div>
-            <div className="flex items-center gap-1 shrink-0">
-              {selectedDay < 6 && (
+
+            {/* Row 2: Un-cramped 4-column thumb actions */}
+            <div className="grid grid-cols-4 gap-1.5">
+              {selectedDay < 6 ? (
                 <button
                   type="button"
                   onClick={handleCopyDayToNext}
-                  className="min-h-[32px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px] font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                  className="min-h-[38px] px-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px] font-bold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
                 >
-                  <Copy className="w-3 h-3" />
+                  <Copy className="w-3 h-3 shrink-0" />
                   <span>→ {PAPER_SHORT_DAYS[selectedDay + 1]}</span>
                 </button>
+              ) : (
+                <span className="min-h-[38px] rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-[10px] font-semibold text-slate-400 inline-flex items-center justify-center">
+                  Last day
+                </span>
               )}
               <button
                 type="button"
                 onClick={toggleMultiCopyOpen}
-                className={`min-h-[32px] px-2 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer ${
+                className={`min-h-[38px] px-1.5 rounded-xl border text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                   multiCopyOpen
                     ? 'border-[#162d4b] bg-[#162d4b] text-white dark:border-amber-500 dark:bg-amber-500 dark:text-slate-950'
                     : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
                 }`}
               >
-                <Copy className="w-3 h-3" />
-                <span>Copy to...</span>
+                <Copy className="w-3 h-3 shrink-0" />
+                <span>Copy to</span>
               </button>
               <button
                 type="button"
                 onClick={handleToggleDayOff}
-                className={`min-h-[32px] px-2 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer ${
+                className={`min-h-[38px] px-1.5 rounded-xl border text-[11px] font-bold inline-flex items-center justify-center cursor-pointer whitespace-nowrap ${
                   row.offLabel
                     ? 'border-[#162d4b] bg-[#162d4b] text-white dark:border-amber-500 dark:bg-amber-500 dark:text-slate-950'
                     : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
                 }`}
               >
-                <span>{selectedDay >= 5 ? 'Weekend off' : 'Day off'}</span>
+                <span>{selectedDay >= 5 ? 'Wknd off' : 'Day off'}</span>
               </button>
               <button
                 type="button"
                 onClick={handleClearDay}
                 aria-label={`Clear ${dayName}`}
-                className="min-h-[32px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 inline-flex items-center gap-1 cursor-pointer"
+                className="min-h-[38px] px-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
               >
-                <Eraser className="w-3 h-3" />
+                <Eraser className="w-3 h-3 shrink-0" />
                 <span>Clear</span>
               </button>
             </div>
@@ -541,7 +671,7 @@ const PaperCardViewInner: React.FC<PaperCardViewProps> = ({
                 }}
                 onChange={(e) => setDayTime('start', sanitizeTimeTyping(e.target.value))}
                 placeholder="07:00"
-                className="w-full min-h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-extrabold tabular-nums text-center text-slate-900 dark:text-white"
+                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-base sm:text-sm font-extrabold tabular-nums text-center text-slate-900 dark:text-white"
               />
               <div className="grid grid-cols-3 gap-1">
                 {START_CHIPS.map((t) => (
@@ -549,7 +679,7 @@ const PaperCardViewInner: React.FC<PaperCardViewProps> = ({
                     key={t}
                     type="button"
                     onClick={() => setDayTime('start', t, true)}
-                    className={`min-h-[30px] rounded-lg text-[11px] font-bold tabular-nums cursor-pointer ${
+                    className={`min-h-[36px] rounded-lg text-[11px] font-bold tabular-nums cursor-pointer ${
                       row.start === t
                         ? 'bg-[#162d4b] text-white dark:bg-amber-500 dark:text-slate-950'
                         : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
@@ -581,7 +711,7 @@ const PaperCardViewInner: React.FC<PaperCardViewProps> = ({
                 }}
                 onChange={(e) => setDayTime('finish', sanitizeTimeTyping(e.target.value))}
                 placeholder="19:00"
-                className="w-full min-h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-extrabold tabular-nums text-center text-slate-900 dark:text-white"
+                className="w-full min-h-[44px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-base sm:text-sm font-extrabold tabular-nums text-center text-slate-900 dark:text-white"
               />
               <div className="grid grid-cols-3 gap-1">
                 {FINISH_CHIPS.map((t) => (
@@ -589,7 +719,7 @@ const PaperCardViewInner: React.FC<PaperCardViewProps> = ({
                     key={t}
                     type="button"
                     onClick={() => setDayTime('finish', t, true)}
-                    className={`min-h-[30px] rounded-lg text-[11px] font-bold tabular-nums cursor-pointer ${
+                    className={`min-h-[36px] rounded-lg text-[11px] font-bold tabular-nums cursor-pointer ${
                       row.finish === t
                         ? 'bg-[#162d4b] text-white dark:bg-amber-500 dark:text-slate-950'
                         : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
@@ -642,7 +772,7 @@ const PaperCardViewInner: React.FC<PaperCardViewProps> = ({
               }}
               onChange={(e) => setDayLodge(sanitizeLodgeTyping(e.target.value))}
               placeholder="Custom £"
-              className="flex-1 min-w-0 min-h-[36px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold tabular-nums text-center"
+              className="flex-1 min-w-0 min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-base sm:text-xs font-bold tabular-nums text-center"
             />
           </div>
 
@@ -658,7 +788,7 @@ const PaperCardViewInner: React.FC<PaperCardViewProps> = ({
                   <button
                     type="button"
                     onClick={handleCopySiteMonToFri}
-                    className="min-h-[28px] px-2 rounded-lg bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 text-[11px] font-bold cursor-pointer"
+                    className="min-h-[36px] px-2.5 rounded-lg bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 text-[11px] font-bold cursor-pointer"
                   >
                     Copy Mon–Fri
                   </button>
@@ -666,7 +796,7 @@ const PaperCardViewInner: React.FC<PaperCardViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenSitesForDay(selectedDay)}
-                  className="min-h-[28px] px-2.5 rounded-lg bg-[#162d4b] text-white dark:bg-amber-500 dark:text-slate-950 text-[11px] font-extrabold cursor-pointer"
+                  className="min-h-[36px] px-3 rounded-lg bg-[#162d4b] text-white dark:bg-amber-500 dark:text-slate-950 text-[11px] font-extrabold cursor-pointer"
                 >
                   Pick Site
                 </button>
@@ -680,7 +810,7 @@ const PaperCardViewInner: React.FC<PaperCardViewProps> = ({
               onBlur={onFieldBlur}
               onChange={(e) => setDayTextField('location', e.target.value)}
               placeholder={'e.g. Iceland Hull\nJob No: 5620'}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 text-xs sm:text-sm font-semibold text-slate-900 dark:text-white resize-none"
+              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 text-base sm:text-sm font-semibold text-slate-900 dark:text-white resize-none"
             />
           </div>
 
@@ -694,7 +824,7 @@ const PaperCardViewInner: React.FC<PaperCardViewProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenWorksForDay(selectedDay, 'amWork')}
-                className="min-h-[28px] px-2.5 rounded-lg bg-[#162d4b] text-white dark:bg-amber-500 dark:text-slate-950 text-[11px] font-extrabold cursor-pointer"
+                className="min-h-[36px] px-3 rounded-lg bg-[#162d4b] text-white dark:bg-amber-500 dark:text-slate-950 text-[11px] font-extrabold cursor-pointer"
               >
                 Pick Work
               </button>
@@ -707,7 +837,7 @@ const PaperCardViewInner: React.FC<PaperCardViewProps> = ({
               onBlur={onFieldBlur}
               onChange={(e) => setDayTextField('amWork', e.target.value)}
               placeholder="Morning work (07:00–13:00)"
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 text-xs sm:text-sm font-medium text-slate-900 dark:text-white resize-none"
+              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 text-base sm:text-sm font-medium text-slate-900 dark:text-white resize-none"
             />
           </div>
 
@@ -729,7 +859,7 @@ const PaperCardViewInner: React.FC<PaperCardViewProps> = ({
                       true
                     );
                   }}
-                  className={`min-h-[28px] px-2 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                  className={`min-h-[36px] px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors ${
                     row.pmWork.trim() === 'Continued with the morning’s work.'
                       ? 'border-amber-400 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200'
                       : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
@@ -741,7 +871,7 @@ const PaperCardViewInner: React.FC<PaperCardViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenWorksForDay(selectedDay, 'pmWork')}
-                  className="min-h-[28px] px-2.5 rounded-lg bg-[#162d4b] text-white dark:bg-amber-500 dark:text-slate-950 text-[11px] font-extrabold cursor-pointer"
+                  className="min-h-[36px] px-3 rounded-lg bg-[#162d4b] text-white dark:bg-amber-500 dark:text-slate-950 text-[11px] font-extrabold cursor-pointer"
                 >
                   Pick Work
                 </button>
@@ -755,9 +885,19 @@ const PaperCardViewInner: React.FC<PaperCardViewProps> = ({
               onBlur={onFieldBlur}
               onChange={(e) => setDayTextField('pmWork', e.target.value)}
               placeholder="Afternoon work (13:00–19:00)"
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 text-xs sm:text-sm font-medium text-slate-900 dark:text-white resize-none"
+              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 text-base sm:text-sm font-medium text-slate-900 dark:text-white resize-none"
             />
           </div>
+
+          {/* Smart jump to next incomplete day */}
+          <button
+            type="button"
+            onClick={handleJumpNextDay}
+            className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-extrabold text-[#162d4b] dark:text-amber-400 flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <span>Next day</span>
+            <ChevronRight className="w-4 h-4" />
+          </button>
         </section>
       </div>
     </div>

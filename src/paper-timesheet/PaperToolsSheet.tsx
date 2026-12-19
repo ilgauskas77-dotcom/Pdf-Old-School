@@ -6,9 +6,12 @@ import {
   CalendarRange,
   ChevronLeft,
   ChevronRight,
+  Info,
   MapPin,
+  Moon,
   Plus,
   Receipt,
+  Sun,
   Trash2,
   X,
 } from 'lucide-react';
@@ -49,6 +52,9 @@ interface PaperToolsSheetProps {
   initialFocus?: { dayIndex: number; field: keyof PaperDayRow } | null;
   onClose: () => void;
   onUpdateSheet: (next: PaperSheetData) => void;
+  isDarkTheme?: boolean;
+  onToggleTheme?: () => void;
+  onOpenAbout?: () => void;
 }
 
 interface ParsedSavedWeekStats {
@@ -73,6 +79,9 @@ export const PaperToolsSheet: React.FC<PaperToolsSheetProps> = ({
   initialFocus = null,
   onClose,
   onUpdateSheet,
+  isDarkTheme = false,
+  onToggleTheme,
+  onOpenAbout,
 }) => {
   const [tab, setTab] = useState<ToolTab>(initialTab);
   const [selectedDay, setSelectedDay] = useState<number>(0);
@@ -321,22 +330,50 @@ export const PaperToolsSheet: React.FC<PaperToolsSheetProps> = ({
         } max-h-[calc(100dvh-5.5rem-env(safe-area-inset-bottom,0px))] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden transition-[height] duration-150`}
       >
         <div className="px-3.5 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
-          <div>
+          <div className="min-w-0">
             <h2 className="text-sm font-extrabold text-slate-900 dark:text-slate-50">
               Tools
             </h2>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
               Pay, monthly totals, works, sites &amp; Denzel brain
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close tools"
-            className="min-h-[36px] min-w-[36px] rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            {onToggleTheme && (
+              <button
+                type="button"
+                onClick={onToggleTheme}
+                aria-label={isDarkTheme ? 'Switch to light mode' : 'Switch to dark mode'}
+                title={isDarkTheme ? 'Light mode' : 'Dark mode'}
+                className="min-h-[34px] min-w-[34px] rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-amber-400 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+              >
+                {isDarkTheme ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              </button>
+            )}
+            {onOpenAbout && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenAbout();
+                }}
+                aria-label="How to use GranSheet"
+                title="How to use"
+                className="min-h-[34px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1 text-[11px] font-bold cursor-pointer"
+              >
+                <Info className="w-3.5 h-3.5" />
+                <span>Guide</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close tools"
+              className="min-h-[36px] min-w-[36px] rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* 4 Section Tabs */}

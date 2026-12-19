@@ -13,6 +13,75 @@ export type DenzelSpeechPhase = 'idle' | 'loading' | 'speaking';
 let currentSpeechPhase: DenzelSpeechPhase = 'idle';
 const speechPhaseListeners = new Set<(phase: DenzelSpeechPhase) => void>();
 
+export type DenzelVoiceStyle = 'cheerful' | 'normal' | 'calm';
+
+export interface DenzelVoicePrefs {
+  voiceURI: string; // '' = auto best UK male
+  style: DenzelVoiceStyle;
+}
+
+export interface DenzelPhoneVoiceOption {
+  voiceURI: string;
+  name: string;
+  lang: string;
+  score: number;
+}
+
+const VOICE_PREFS_STORAGE_KEY = 'spv-paper-app-denzel-voice-prefs-v1';
+
+export function getDenzelVoicePrefs(): DenzelVoicePrefs {
+  if (typeof window === 'undefined') return { voiceURI: '', style: 'cheerful' };
+  try {
+    const raw = localStorage.getItem(VOICE_PREFS_STORAGE_KEY);
+    if (!raw) return { voiceURI: '', style: 'cheerful' };
+    const parsed = JSON.parse(raw) as Partial<DenzelVoicePrefs>;
+    const style: DenzelVoiceStyle =
+      parsed.style === 'normal' || parsed.style === 'calm' ? parsed.style : 'cheerful';
+    return {
+      voiceURI: typeof parsed.voiceURI === 'string' ? parsed.voiceURI : '',
+      style,
+    };
+  } catch {
+    return { voiceURI: '', style: 'cheerful' };
+  }
+}
+
+export function saveDenzelVoicePrefs(prefs: DenzelVoicePrefs): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(VOICE_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+    if (prefs.voiceURI) {
+      lockedVoiceURI = prefs.voiceURI;
+    } else {
+      lockedVoiceURI = null;
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function listEnglishPhoneVoices(): DenzelPhoneVoiceOption[] {
+  const voices = warmUpVoices();
+  const seen = new Set<string>();
+  return voices
+    .filter((v) => {
+      if (!v || !v.voiceURI || seen.has(v.voiceURI)) return false;
+      const lang = (v.lang || '').toLowerCase();
+      if (!lang.startsWith('en')) return false;
+      const meta = `${v.name} ${v.voiceURI}`.toLowerCase();
+      if (v.localService === false || meta.includes('network')) return false;
+      seen.add(v.voiceURI);
+      return true;
+    })
+    .map((v) => ({
+      voiceURI: v.voiceURI,
+      name: v.name,
+      lang: v.lang,
+      score: scorePhoneVoice(v),
+    }))
+    .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+}
+
 function setSpeechPhase(next: DenzelSpeechPhase): void {
   if (currentSpeechPhase === next) return;
   currentSpeechPhase = next;
@@ -278,6 +347,15 @@ if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
 function pickLockedDenzelVoice(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice | null {
   if (!voices.length) return null;
 
+  const prefs = getDenzelVoicePrefs();
+  if (prefs.voiceURI && !failedVoiceURIs.has(prefs.voiceURI)) {
+    const manual = voices.find((v) => v.voiceURI === prefs.voiceURI);
+    if (manual) {
+      lockedVoiceURI = manual.voiceURI;
+      return manual;
+    }
+  }
+
   if (lockedVoiceURI && !failedVoiceURIs.has(lockedVoiceURI)) {
     const existing = voices.find((v) => v.voiceURI === lockedVoiceURI);
     if (existing && scorePhoneVoice(existing) > 0) {
@@ -446,7 +524,8 @@ function runSpeakAttempt(
     utter.lang = cfg.lang;
   }
 
-  utter.rate = 1.08;
+  const prefs = getDenzelVoicePrefs();
+  utter.rate = prefs.style === 'cheerful' ? 1.09 : prefs.style === 'calm' ? 0.96 : 1.02;
   utter.pitch = cfg.pitch;
   utter.volume = 1;
 
@@ -614,16 +693,22 @@ export function playDenzelSpeech(rawText: string): Promise<DenzelSpeechResult> {
   const selectedVoice = pickLockedDenzelVoice(voices);
   const explicitMale = selectedVoice ? isExplicitMaleVoice(selectedVoice) : false;
 
+  const prefs = getDenzelVoicePrefs();
+  const baseMalePitch =
+    prefs.style === 'cheerful' ? 1.07 : prefs.style === 'calm' ? 0.95 : 1.0;
+  const baseNeutralPitch =
+    prefs.style === 'cheerful' ? 1.02 : prefs.style === 'calm' ? 0.93 : 0.97;
+
   const attempts: SpeakAttemptConfig[] = [];
   if (selectedVoice) {
     attempts.push({
       voice: selectedVoice,
       lang: selectedVoice.lang || 'en-GB',
-      pitch: explicitMale ? 1.06 : 0.97,
+      pitch: explicitMale ? baseMalePitch : baseNeutralPitch,
     });
   }
-  attempts.push({ voice: null, lang: 'en-GB', pitch: 1.02 });
-  attempts.push({ voice: null, lang: '', pitch: 1.04 });
+  attempts.push({ voice: null, lang: 'en-GB', pitch: baseNeutralPitch });
+  attempts.push({ voice: null, lang: '', pitch: baseMalePitch - 0.02 });
 
   return new Promise((resolve) => {
     if (wasActive) {

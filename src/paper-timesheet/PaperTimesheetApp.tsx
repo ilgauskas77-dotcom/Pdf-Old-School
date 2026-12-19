@@ -456,6 +456,7 @@ export const PaperTimesheetApp: React.FC = () => {
   const [aboutOpen, setAboutOpen] = useState(false);
   const [weekPickerOpen, setWeekPickerOpen] = useState(false);
   const [showMissingHighlights, setShowMissingHighlights] = useState(false);
+  const [isSheetInputFocused, setIsSheetInputFocused] = useState(false);
 
   const [pdfBusy, setPdfBusy] = useState(false);
   const pdfBusyRef = useRef(false);
@@ -854,6 +855,7 @@ export const PaperTimesheetApp: React.FC = () => {
 
   const handleFieldFocus = useCallback((headerField?: 'employee' | 'foreman') => {
     typingUndoCapturedRef.current = false;
+    setIsSheetInputFocused(true);
     setActiveSheetTimeField(null);
     if (headerField) {
       activeEditingFieldRef.current = {
@@ -869,6 +871,7 @@ export const PaperTimesheetApp: React.FC = () => {
   const handleDayFieldFocus = useCallback((dayIndex: number, field: keyof PaperDayRow) => {
     lastFocusedCellRef.current = { dayIndex, field };
     typingUndoCapturedRef.current = false;
+    setIsSheetInputFocused(true);
     activeEditingFieldRef.current = {
       patchKey: `day:${dayIndex}:${field}`,
       dayIndex,
@@ -884,6 +887,7 @@ export const PaperTimesheetApp: React.FC = () => {
 
   const handleFieldBlur = useCallback(() => {
     typingUndoCapturedRef.current = false;
+    setIsSheetInputFocused(false);
     flushDebouncedSave(sheetRef.current);
     const active = activeEditingFieldRef.current;
     activeEditingFieldRef.current = null;
@@ -1753,6 +1757,12 @@ export const PaperTimesheetApp: React.FC = () => {
     [commitSheetWithHistory]
   );
 
+  const handleCopyLastWeekToCurrent = useCallback(() => {
+    const latest = weeksHistory[0];
+    if (!latest) return;
+    handleCopySavedWeekToCurrent(latest);
+  }, [weeksHistory, handleCopySavedWeekToCurrent]);
+
   const handleDeleteSavedWeek = useCallback((id: string) => {
     setWeeksHistory(deletePaperWeekFromHistory(id));
   }, []);
@@ -2101,7 +2111,7 @@ export const PaperTimesheetApp: React.FC = () => {
               onClick={() => setThemeMode(isDarkTheme ? 'light' : 'dark')}
               aria-label={isDarkTheme ? 'Switch to light mode' : 'Switch to dark mode'}
               title={isDarkTheme ? 'Switch to light mode' : 'Switch to dark mode'}
-              className="min-h-[34px] sm:min-h-[36px] min-w-[34px] sm:min-w-[36px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-amber-400 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer shrink-0"
+              className="hidden sm:flex min-h-[34px] sm:min-h-[36px] min-w-[34px] sm:min-w-[36px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-amber-400 hover:bg-slate-100 dark:hover:bg-slate-800 items-center justify-center cursor-pointer shrink-0"
             >
               {isDarkTheme ? (
                 <Sun className="w-4 h-4 shrink-0" />
@@ -2113,10 +2123,10 @@ export const PaperTimesheetApp: React.FC = () => {
               type="button"
               onClick={() => setAboutOpen(true)}
               aria-label="How to use GranSheet"
-              className="min-h-[34px] sm:min-h-[36px] px-2 sm:px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              className="hidden sm:flex min-h-[34px] sm:min-h-[36px] px-2 sm:px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 items-center gap-1 cursor-pointer whitespace-nowrap"
             >
               <Info className="w-4 h-4 shrink-0" />
-              <span className="hidden sm:inline">How to use</span>
+              <span>How to use</span>
             </button>
           </div>
         </header>
@@ -2142,6 +2152,8 @@ export const PaperTimesheetApp: React.FC = () => {
           onOpenSignature={handleCardOpenSignature}
           onOpenSitesForDay={handleCardOpenSitesForDay}
           onOpenWorksForDay={handleCardOpenWorksForDay}
+          hasLastWeek={weeksHistory.length > 0}
+          onCopyLastWeek={handleCopyLastWeekToCurrent}
         />
       ) : (
       <div
@@ -2898,6 +2910,9 @@ export const PaperTimesheetApp: React.FC = () => {
             initialFocus={toolsInitialFocus}
             onClose={() => setToolsOpen(false)}
             onUpdateSheet={commitSheetWithHistory}
+            isDarkTheme={isDarkTheme}
+            onToggleTheme={() => setThemeMode(isDarkTheme ? 'light' : 'dark')}
+            onOpenAbout={() => setAboutOpen(true)}
           />
         )}
 
@@ -3085,7 +3100,8 @@ export const PaperTimesheetApp: React.FC = () => {
           !checkOpen &&
           !previewOpen &&
           !weekPickerOpen &&
-          !activeMenu
+          !activeMenu &&
+          !isSheetInputFocused
         }
         sheet={sheet}
         lastSavedWeek={weeksHistory[0]?.sheet ?? null}

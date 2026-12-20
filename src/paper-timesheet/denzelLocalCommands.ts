@@ -2,7 +2,19 @@ import { blankPaperRow, calculatePaperDayHours, clonePaperSheet } from './storag
 import type { PaperSheetData } from './types';
 
 export type LocalDenzelMatch =
-  | { kind: 'action'; action: 'check' | 'preview' | 'share' | 'signature' | 'undo'; reply: string }
+  | {
+      kind: 'action';
+      action:
+        | 'check'
+        | 'preview'
+        | 'share'
+        | 'signature'
+        | 'undo'
+        | 'save_week'
+        | 'open_tools'
+        | 'open_brain';
+      reply: string;
+    }
   | { kind: 'sheet'; nextSheet: PaperSheetData; changes: string[]; reply: string };
 
 /**
@@ -36,6 +48,15 @@ export function matchLocalDenzelCommand(
   }
   if (/^(?:undo|atšauk|atsauk|go back|atgal)$/.test(cleaned)) {
     return { kind: 'action', action: 'undo', reply: "Wound that one back, our kid!" };
+  }
+  if (/^(?:save week|save this week|save snapshot|išsaugok savaitę|issaugok savaite|išsaugok|issaugok)$/.test(cleaned)) {
+    return { kind: 'action', action: 'save_week', reply: "Saved this week to yer history, bab!" };
+  }
+  if (/^(?:open tools|tools|settings|pay|nustatymai|įrankiai|irankiai)$/.test(cleaned)) {
+    return { kind: 'action', action: 'open_tools', reply: "Popping Tools open for ya, mush!" };
+  }
+  if (/^(?:open brain|denzel brain|history|command history|istorija|smegenys)$/.test(cleaned)) {
+    return { kind: 'action', action: 'open_brain', reply: "Opening me brain & command log, bab!" };
   }
 
   // Instant standard 5-day week (Mon-Thu 07:00-19:00 £50, Fri 07:00-16:30 no lodge)

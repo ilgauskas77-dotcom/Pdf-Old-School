@@ -1912,6 +1912,23 @@ export const PaperTimesheetApp: React.FC = () => {
     setToolsOpenSeq((s) => s + 1);
     setToolsOpen(true);
   }, []);
+  const handleAssistantOpenTools = useCallback(() => {
+    setCheckOpen(false);
+    setToolsOpenedFrom('tools');
+    setToolsInitialTab('pay');
+    setToolsInitialFocus(lastFocusedCellRef.current);
+    setToolsOpenSeq((s) => s + 1);
+    setToolsOpen(true);
+  }, []);
+  const handleAssistantLoadSavedWeekByIndex = useCallback(
+    (index: number) => {
+      const target = weeksHistory[index];
+      if (target) {
+        handleLoadSavedWeek(target);
+      }
+    },
+    [weeksHistory, handleLoadSavedWeek]
+  );
 
   const handleCardOpenWeekPicker = useCallback(() => setWeekPickerOpen(true), []);
   const handleCardOpenSignature = useCallback(() => setSignatureOpen(true), []);
@@ -3116,6 +3133,13 @@ export const PaperTimesheetApp: React.FC = () => {
         onPreviewPdf={handleAssistantPreviewPdf}
         onOpenSignature={handleAssistantOpenSignature}
         onOpenBrain={handleAssistantOpenBrain}
+        onOpenTools={handleAssistantOpenTools}
+        onSaveWeek={handleSaveCurrentWeekSnapshot}
+        onClearDaysOnly={handleClearDaysOnly}
+        onClearJobsOnly={handleClearJobsOnly}
+        onClearSignature={handleClearSignature}
+        onClearAll={handleClearAll}
+        onLoadSavedWeekIndex={handleAssistantLoadSavedWeekByIndex}
       />
     </div>
   );

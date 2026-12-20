@@ -248,6 +248,41 @@ function normalizeDayUpdates(
       if (typeof nextItem.location === 'string' && nextItem.location.trim()) {
         nextItem.location = normalizeSiteLocation(nextItem.location);
       }
+      if (Array.isArray(nextItem.clearFields)) {
+        const allowedClear = new Set(['lodge', 'location', 'amWork', 'pmWork', 'times', 'offLabel']);
+        const filteredClear = nextItem.clearFields
+          .filter((f): f is string => typeof f === 'string')
+          .map((f) => f.trim())
+          .filter((f) => allowedClear.has(f));
+        if (filteredClear.length > 0) nextItem.clearFields = filteredClear;
+        else delete nextItem.clearFields;
+      } else {
+        delete nextItem.clearFields;
+      }
+      if (nextItem.copyFrom && typeof nextItem.copyFrom === 'object') {
+        const cf = nextItem.copyFrom as Record<string, unknown>;
+        const srcIdx = Number(cf.dayIndex);
+        if (Number.isFinite(srcIdx) && Math.trunc(srcIdx) >= 0 && Math.trunc(srcIdx) <= 6) {
+          nextItem.copyFrom = {
+            source: cf.source === 'lastWeek' ? 'lastWeek' : 'current',
+            dayIndex: Math.trunc(srcIdx),
+          };
+        } else {
+          delete nextItem.copyFrom;
+        }
+      } else {
+        delete nextItem.copyFrom;
+      }
+      if (typeof nextItem.appendAmWork === 'string') {
+        const a = nextItem.appendAmWork.trim().slice(0, 220);
+        if (a) nextItem.appendAmWork = a;
+        else delete nextItem.appendAmWork;
+      }
+      if (typeof nextItem.appendPmWork === 'string') {
+        const p = nextItem.appendPmWork.trim().slice(0, 220);
+        if (p) nextItem.appendPmWork = p;
+        else delete nextItem.appendPmWork;
+      }
       return nextItem;
     })
     .filter((u): u is Record<string, unknown> => u !== null);
@@ -381,6 +416,10 @@ function normalizeDayUpdates(
           sanitizeShortString(item.hours, 16) ||
           sanitizeShortString(item.amWork, 350) ||
           sanitizeShortString(item.pmWork, 350) ||
+          sanitizeShortString(item.appendAmWork, 220) ||
+          sanitizeShortString(item.appendPmWork, 220) ||
+          Boolean(item.copyFrom) ||
+          (Array.isArray(item.clearFields) && item.clearFields.length > 0) ||
           item.clearDay ||
           item.clearJobs ||
           item.offType === 'day' ||
@@ -863,15 +902,19 @@ OUTPUT STRICT VALID JSON OBJECT ONLY (no markdown, no explanation) with these ke
   "isCorrectionToLastTurn": boolean,
   "correctionLearn": { "wrongValue": string, "rightValue": string, "fieldLabel": string },
   "reply": string,
-  "action": "none" | "check" | "share" | "preview" | "signature",
+  "action": "none" | "check" | "share" | "preview" | "signature" | "undo" | "save_week" | "clear_days" | "clear_jobs" | "clear_signature" | "clear_all" | "open_tools" | "open_brain",
   "memorySave": string[],
   "memoryForget": string[],
+  "addSites": string[],
+  "addWorkPresets": string[],
+  "loadSavedWeekIndex": integer,
   "headerUpdates": {
     "employee": string,
     "foreman": string,
     "weekOffset": integer,
     "weekCommencing": string
   },
+  "clearHeaderFields": ("employee" | "foreman")[],
   "dayUpdates": [
     {
       "dayIndex": integer,
@@ -882,6 +925,10 @@ OUTPUT STRICT VALID JSON OBJECT ONLY (no markdown, no explanation) with these ke
       "location": string,
       "amWork": string,
       "pmWork": string,
+      "appendAmWork": string,
+      "appendPmWork": string,
+      "clearFields": ("lodge" | "location" | "amWork" | "pmWork" | "times" | "offLabel")[],
+      "copyFrom": { "source": "current" | "lastWeek", "dayIndex": integer },
       "clearDay": boolean,
       "clearJobs": boolean,
       "offType": "none" | "day" | "weekend",
@@ -897,6 +944,8 @@ OUTPUT STRICT VALID JSON OBJECT ONLY (no markdown, no explanation) with these ke
       "hours": number
     }
   ],
+  "removeExpenseIndices": integer[],
+  "clearExpenseCategory": "travel" | "parking" | "materials" | "other",
   "clearExpenses": boolean
 }
 JSON RULES:
@@ -905,7 +954,10 @@ JSON RULES:
 - dayIndex MUST be an integer 0..6 (0=Mon, 1=Tue, 2=Wed, 3=Thu, 4=Fri, 5=Sat, 6=Sun).
 - NEVER move a named weekday (e.g. Wednesday -> 2) onto an empty day (e.g. Friday -> 4) just because that named day/cell already has data; ALWAYS use the spoken dayIndex and set "overwriteConfirmed": false so the app shows the Keep/Overwrite prompt.
 - For PM-only commands ("Wednesday afternoon...", "po pietų..."), include ONLY "pmWork" and OMIT "amWork".
-- weekOffset MUST be an integer (-3..1) for relative weeks ("last week" -> -1, "this week" -> 0).`;
+- To remove just ONE field (e.g. lodge or site or PM work), use "clearFields" instead of "clearDay".
+- To ADD extra text to existing AM/PM work without erasing it, use "appendAmWork"/"appendPmWork".
+- To copy/swap days, use "copyFrom" ({ "source": "current" | "lastWeek", "dayIndex": 0..6 }) plus any override fields (e.g. "clearFields": ["lodge"]).
+- weekOffset MUST be an integer (-12..2) for relative weeks ("last week" -> -1, "this week" -> 0).`;
 
 async function callGroqChatJson(
   groqApiKey: string,
@@ -923,11 +975,11 @@ async function callGroqChatJson(
           Authorization: `Bearer ${groqApiKey}`,
           'Content-Type': 'application/json',
         },
-        signal: AbortSignal.timeout(9000),
+        signal: AbortSignal.timeout(9500),
         body: JSON.stringify({
           model: GROQ_CHAT_MODEL,
           temperature: 0.1,
-          max_tokens: 1200,
+          max_tokens: 1500,
           response_format: { type: 'json_object' },
           messages: [
             { role: 'system', content: `${systemInstruction}\n${GROQ_JSON_CONTRACT}` },
@@ -1222,12 +1274,64 @@ async function startServer() {
             .join(', ')}`
         : '';
 
+      const todayIso = sanitizeShortString(body.todayIso, 16);
+      const todayWeekday = sanitizeShortString(body.todayWeekday, 16);
+      const todayIdxRaw = typeof body.todayDayIndex === 'number' ? Math.trunc(body.todayDayIndex) : -1;
+      const todaySummary =
+        todayIso && todayWeekday && todayIdxRaw >= 0 && todayIdxRaw <= 6
+          ? `Today: ${todayWeekday} (dayIndex=${todayIdxRaw}, date=${todayIso})`
+          : '';
+
+      const payObj =
+        body.payContext && typeof body.payContext === 'object'
+          ? (body.payContext as Record<string, unknown>)
+          : null;
+      const paySummary = payObj
+        ? `PayEstimate: hrs=${Number(payObj.hoursTotal) || 0} (wd=${Number(payObj.weekdayHours) || 0}, sat=${Number(payObj.saturdayHours) || 0}, sun=${Number(payObj.sundayHours) || 0}), rate=£${Number(payObj.hourlyRate) || 0}/h, cis=${Number(payObj.cisRate) || 0}%, gross=£${Number(payObj.grossLabour) || 0}, cisDeduct=£${Number(payObj.cisDeduction) || 0}, lodge=£${Number(payObj.lodgeTotal) || 0}, expenses=£${Number(payObj.expensesTotal) || 0}, travelHrs=${Number(payObj.travelHoursTotal) || 0}h, estNet=£${Number(payObj.estimatedNetPay) || 0}`
+        : '';
+
+      const expensesSummary = Array.isArray(body.existingExpenses) && body.existingExpenses.length > 0
+        ? `CurrentExpenses: ${body.existingExpenses
+            .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object'))
+            .slice(0, 16)
+            .map((e) => {
+              const i = Number(e.index);
+              const cat = sanitizeShortString(e.category, 16) || 'other';
+              const d = typeof e.dayIndex === 'number' && e.dayIndex >= 0 && e.dayIndex <= 6 ? DAY_NAMES[Math.trunc(e.dayIndex)] : '';
+              const desc = sanitizeShortString(e.description, 60);
+              const amt = Number(e.amount) || 0;
+              const hrs = Number(e.hours) || 0;
+              return `[#${i}] ${d ? `${d} ` : ''}${cat}: ${desc} (${[amt ? `£${amt}` : '', hrs ? `${hrs}h` : ''].filter(Boolean).join('+')})`;
+            })
+            .join(' | ')}`
+        : '';
+
+      const recentWeeksSummary = Array.isArray(body.recentWeeksSummary) && body.recentWeeksSummary.length > 0
+        ? `SavedWeeksHistory: ${body.recentWeeksSummary
+            .filter((w): w is Record<string, unknown> => Boolean(w && typeof w === 'object'))
+            .slice(0, 5)
+            .map((w) => {
+              const idx = Number(w.index);
+              const wc = sanitizeShortString(w.weekCommencing, 32);
+              const site = sanitizeShortString(w.site, 45);
+              const fm = sanitizeShortString(w.foreman, 30);
+              const hrs = Number(w.hoursTotal) || 0;
+              const ldg = Number(w.lodgeTotal) || 0;
+              return `[#${idx}] ${wc || 'Week'} | site="${site}" | foreman="${fm}" | ${hrs}h | £${ldg} lodge`;
+            })
+            .join(' ; ')}`
+        : '';
+
       const contextText = [
+        todaySummary,
         formatCompactSheetSummary('Current sheet', body.sheet),
         `CurrentSheetWeekendWorked: ${
           currentWeekendWorked ? 'yes (Sat/Sun worked — 7-day week)' : 'no (5-day / weekend off so far)'
         }`,
         lastWeekSummary,
+        paySummary,
+        expensesSummary,
+        recentWeeksSummary,
         statusSummary,
         mondaySummary,
         sitePresets.length ? `Sites: ${sitePresets.join(' | ')}` : '',
@@ -1292,23 +1396,40 @@ RULES:
    - ONLY emit sanityWarning when there is a genuine error or impossible time (e.g. finish time earlier than start time, or an impossibly long shift); NEVER emit sanityWarning for optional hints on a valid command.
    - "Atsimink/remember" -> memorySave; "pamiršk/forget" -> memoryForget.
 12. TRANSCRIPT: ALWAYS populate "transcript" with a short, faithful transcription of what the user actually said in the audio (or typed in Message), so they can see what you heard and teach you if anything was misheard.
-13. ACTIONS: "check" (patikrink/missing), "share" (siųsk PDF), "preview" (peržiūrėti PDF), "signature" (parašas/signature please/open signature pad), else "none".
+13. ACTIONS (action):
+   - "check" (check/patikrink/what's missing), "share" (send/share PDF/siųsk), "preview" (preview/show PDF/peržiūrėti), "signature" (sign/parašas/open signature pad).
+   - "undo" (undo/revert/go back/atšauk paskutinį).
+   - "save_week" (save this week/save snapshot/išsaugok savaitę).
+   - "clear_days" (clear all days/times/rows/išvalyk dienas), "clear_jobs" (clear all AM/PM work only/išvalyk darbus), "clear_signature" (remove signature/ištrink parašą), "clear_all" (wipe/reset whole timesheet/išvalyk visą lapą).
+   - "open_tools" (open tools/settings/pay/backup/nustatymai/įrankiai), "open_brain" (open Denzel brain/history/memory/istorija).
+   - Otherwise "none".
 14. INTENT TYPE, HUMOUR, BANTER & AGGRESSION (ALWAYS write "reply" strictly in English with authentic Birmingham street slang — e.g. "Alright bab", "bostin'", "yam", "proper sorted, mush", "our kid", "safe as houses", "ta-ra" — NEVER write Lithuanian or Russian in "reply", even if the user spoke Lithuanian or Russian!):
-   - intentType="timesheet": Any clear timesheet/app command (times, site, work, names, W/C date, copy, clear, memory, follow-up fix, or check/share/preview/signature actions). Set understood=true and a short cheeky Brummie English reply ("Sorted, bab!", "Bostin', mush — all scribbled down!").
+   - intentType="timesheet": Any clear timesheet/app command (times, site, work, names, W/C date, copy, swap, append, clear, memory, presets, loading saved week, follow-up fix, or any action above). Set understood=true and a short cheeky Brummie English reply ("Sorted, bab!", "Bostin', mush — all scribbled down!").
      * If the user mixes anger or swearing INSIDE a clear timesheet command (e.g. "Blyat, put Monday 7 to 7 you lazy bastard" or "Fuck off and fill Iceland Hull"), STILL execute the timesheet update accurately (NEVER put swearwords into any PDF field!), AND set isBanter=true with a sharp, funny Brummie clapback in "reply".
-   - intentType="chat": Greetings, small talk, compliments ("Hello Denzel", "Cheers mate", "Labas", "Ačiū") OR pure swearing, anger, insults, and aggressive rants in English, Russian, or Lithuanian ("fuck off", "you useless twat", "bollocks", "blyat", "suka", "pizdec", "idi nahui", "pashol nahui", "kurva", "blet", "gaidys", "šūdas", "asilo snukis", "ebat", "pidaras", etc.) with NO timesheet instruction.
+   - intentType="chat": Greetings, small talk, compliments ("Hello Denzel", "Cheers mate", "Labas", "Ačiū"), live questions about this timesheet/pay/hours/lodge/expenses/history/missing items (e.g. "how much will I earn?", "kiek valandų?", "what's my net pay after CIS?", "where did I work last Tuesday?", "what's missing?") OR pure swearing, anger, insults, and aggressive rants in English, Russian, or Lithuanian with NO timesheet edit.
      * Set understood=true, dayUpdates=[], action="none".
-     * For aggression/swearing: set isBanter=true! NEVER act offended, NEVER refuse, NEVER lecture them to be polite, and NEVER mark it as "unclear". Give it right back in equal hilarious, cheeky UK Birmingham street-banter style (e.g., teasing their potty mouth being dirtier than a Friday afternoon portaloo, telling Rambo to put the lump hammer down and stick the kettle on before he blows a gasket, firing back cheeky Brum pub/site roasts — sharp, funny, varied every time!).
-     * For friendly greetings/chat: set isBanter=false and answer with a fresh, witty 1-2 sentence Birmingham builder joke using Midlands slang (builders' tea, bacon cobs, spirit levels, hi-vis, rainy Brum, M6 traffic, etc. — never repeat the same joke!).
-   - intentType="unclear": Speech is random gibberish ("bla bla bla"), background noise, or unrecognized non-command mumbling (NOT clear swearing/insults). Set understood=false, dayUpdates=[], action="none". Reply in English with a short, cheeky, humorous Brummie "Sorry, bab..." line asking them to repeat (e.g. joking about sawdust in your ears, noisy Makita drills, or the gaffer mumbling before his tea).
-15. SITE EXPENSES, TRAVEL HOURS, PARKING & MATERIALS (expenseUpdates / clearExpenses):
+     * For timesheet/pay/history questions: answer ACCURATELY using PayEstimate, Current sheet, CurrentExpenses, Status, Last saved week, and SavedWeeksHistory right in your cheeky Brummie English reply!
+     * For aggression/swearing: set isBanter=true! NEVER act offended, NEVER refuse, NEVER lecture them to be polite, and NEVER mark it as "unclear". Give it right back in equal hilarious, cheeky UK Birmingham street-banter style.
+     * For friendly greetings/chat: set isBanter=false and answer with a fresh, witty 1-2 sentence Birmingham builder joke using Midlands slang.
+   - intentType="unclear": Speech is genuinely random gibberish ("bla bla bla"), background noise, or unrecognized mumbling with NO inferable intent. Set understood=false, dayUpdates=[], action="none". Reply in English with a short, cheeky Brummie "Sorry, bab..." line asking them to repeat.
+15. SITE EXPENSES, TRAVEL HOURS, PARKING & MATERIALS (expenseUpdates / removeExpenseIndices / clearExpenseCategory / clearExpenses):
    - Keep day row "lodge" STRICTLY for £50 overnight lodge!
-   - Do NOT emit expenseUpdates for regular work-box travel descriptions ("Travelling to work.", "Travelling home.", "Travelled between sites."). ONLY emit expenseUpdates when the user explicitly states paid extra travel hours or £ expense amounts ("parking 12 pounds", "už parkavimą 15 svarų", "materials 24 pounds screws B&Q", "medžiagos 30 svarų", "fuel 40 pounds", "kuras 40 svarų", "2 hours travel", "kelionė 1.5 valandos", "receipt 18.50"): emit clean entries in expenseUpdates=[{category, dayIndex?, description, amount, hours?}] (category: "parking" | "materials" | "travel" | "other", amount in GBP numbers e.g. 12, hours in numbers e.g. 2).
-   - "Clear expenses" / "išvalyk išlaidas" -> set clearExpenses=true.
+   - Do NOT emit expenseUpdates for regular work-box travel descriptions ("Travelling to work.", "Travelling home.", "Travelled between sites."). ONLY emit expenseUpdates when the user explicitly states paid extra travel hours or £ expense amounts ("parking 12 pounds", "materials 24 pounds screws B&Q", "fuel 40 pounds", "2 hours travel", "receipt 18.50"): emit clean entries in expenseUpdates=[{category, dayIndex?, description, amount, hours?}].
+   - To delete ONE specific expense (e.g. "remove parking expense", "delete receipt #0", "ištrink parkavimą"), match it against CurrentExpenses and emit removeExpenseIndices=[index]. To delete a whole category ("clear parking"), emit clearExpenseCategory="parking". "Clear expenses" -> clearExpenses=true.
 16. DAY OFF / WEEKEND OFF WATERMARK (dayUpdates[].offType):
-   - When the user says any weekday/day is off ("Wednesday day off", "Friday off", "trečiadienis laisva diena", "trečiadienį nedirbau", "Monday off"): emit dayUpdates=[{ dayIndex, offType: "day" }] (OMIT start/finish/lodge/hours/location/amWork/pmWork so the app stamps a crisp "DAY OFF" watermark on that row).
-   - When the user says the weekend is off ("weekend off", "savaitgalis laisvas", "savaitgalį nedirbau", "Saturday and Sunday off"): emit BOTH dayIndex=5 and dayIndex=6 with offType="weekend" so the app stamps a "WEEKEND OFF" watermark across Saturday & Sunday.
-   - If the user says "standard week, weekend off", emit weekTemplate="standard" (0..4) AND dayIndex=5 offType="weekend", dayIndex=6 offType="weekend".`;
+   - When the user says any weekday/day is off ("Wednesday day off", "Friday off", "trečiadienis laisva diena", "Monday off", "sick day", "holiday"): emit dayUpdates=[{ dayIndex, offType: "day" }].
+   - When the user says the weekend is off ("weekend off", "savaitgalis laisvas", "Saturday and Sunday off"): emit BOTH dayIndex=5 and dayIndex=6 with offType="weekend".
+   - If the user says "standard week, weekend off", emit weekTemplate="standard" (0..4) AND dayIndex=5 offType="weekend", dayIndex=6 offType="weekend".
+17. GENERALIZED NATURAL, RELATIVE, BATCH & MULTI-STEP COMMANDS (CRITICAL — DO NOT REQUIRE PRE-SAVED MEMORY!):
+   - RELATIVE DAYS: Always resolve "today"/"šiandien" using Today (dayIndex), "yesterday"/"vakar" as (todayDayIndex - 1 if > 0 else 0 — or note weekend if Mon), "tomorrow"/"rytoj" as (todayDayIndex + 1 if < 6 else 6).
+   - RELATIVE TIME SHIFTS: Read the current day's start/finish from "Current sheet" and compute exact HH:MM arithmetic! E.g. "worked 1 hour longer on Tuesday" when Tue is 07:00-19:00 -> emit dayIndex=1, finish="20:00", overwriteConfirmed=true. "finished half an hour earlier Friday" when Fri is 16:30 -> finish="16:00", overwriteConfirmed=true. "started an hour later Mon" when Mon is 07:00 -> start="08:00", overwriteConfirmed=true.
+   - EXCEPTIONS & RANGES: "all week except Wednesday" -> Mon, Tue, Thu, Fri (skip Wed). "Mon to Thu 7-6, Fri off" -> emit all 5 days accurately in ONE response. "remove lodge from Wed and Thu" -> emit dayIndex=2,3 with clearFields=["lodge"].
+   - SINGLE-FIELD REMOVAL (clearFields): Use clearFields=["lodge"|"location"|"amWork"|"pmWork"|"times"|"offLabel"] whenever asked to remove/drop/delete/nuimti/ištrinti ONE field (e.g. "no lodge on Thursday", "remove Friday PM", "clear Tuesday's site", "drop the day off stamp on Wed"). Use clearHeaderFields=["employee"|"foreman"] to clear a header name.
+   - APPENDING TO EXISTING WORK (appendAmWork / appendPmWork): When asked to "also add...", "and also...", "plus...", "pridėk prie..." on a day that ALREADY has text, use appendAmWork/appendPmWork (NOT amWork/pmWork) so existing text is preserved cleanly without conflict!
+   - COPYING & SWAPPING (copyFrom): "same as Monday on Tuesday and Wednesday" -> emit dayIndex=1 and 2 with copyFrom={source:"current", dayIndex:0} (plus any override like clearFields:["lodge"]). "copy Monday from last week" -> copyFrom={source:"lastWeek", dayIndex:0}. "swap Monday and Wednesday" -> dayIndex=0 copyFrom={source:"current", dayIndex:2} + overwriteConfirmed=true AND dayIndex=2 copyFrom={source:"current", dayIndex:0} + overwriteConfirmed=true. "move Tuesday to Wednesday" -> dayIndex=2 copyFrom={source:"current", dayIndex:1} + overwriteConfirmed=true AND dayIndex=1 clearDay=true.
+   - SAVING PRESETS: "add Spar Manchester to my sites" / "save site Tesco Hull" -> addSites=["Spar Manchester"]. "add 'Fitted roller shutter.' to my tasks" -> addWorkPresets=["Fitted roller shutter."].
+   - LOADING SAVED WEEKS: "load week #1" / "open the saved Leeds week" -> match SavedWeeksHistory and emit loadSavedWeekIndex=index.
+   - ALWAYS handle paraphrased, colloquial, imperfect-grammar, misspelled, or voice-transcribed LT/EN/mixed commands by inferring the user's real practical intent from Current sheet + context instead of falling back to "unclear"!`;
 
       const parseSchema = {
         type: Type.OBJECT,
@@ -1332,6 +1453,9 @@ RULES:
           action: { type: Type.STRING },
           memorySave: { type: Type.ARRAY, items: { type: Type.STRING } },
           memoryForget: { type: Type.ARRAY, items: { type: Type.STRING } },
+          addSites: { type: Type.ARRAY, items: { type: Type.STRING } },
+          addWorkPresets: { type: Type.ARRAY, items: { type: Type.STRING } },
+          loadSavedWeekIndex: { type: Type.INTEGER },
           headerUpdates: {
             type: Type.OBJECT,
             properties: {
@@ -1341,6 +1465,7 @@ RULES:
               weekCommencing: { type: Type.STRING },
             },
           },
+          clearHeaderFields: { type: Type.ARRAY, items: { type: Type.STRING } },
           dayUpdates: {
             type: Type.ARRAY,
             items: {
@@ -1354,6 +1479,16 @@ RULES:
                 location: { type: Type.STRING },
                 amWork: { type: Type.STRING },
                 pmWork: { type: Type.STRING },
+                appendAmWork: { type: Type.STRING },
+                appendPmWork: { type: Type.STRING },
+                clearFields: { type: Type.ARRAY, items: { type: Type.STRING } },
+                copyFrom: {
+                  type: Type.OBJECT,
+                  properties: {
+                    source: { type: Type.STRING },
+                    dayIndex: { type: Type.INTEGER },
+                  },
+                },
                 clearDay: { type: Type.BOOLEAN },
                 clearJobs: { type: Type.BOOLEAN },
                 offType: { type: Type.STRING },
@@ -1361,6 +1496,8 @@ RULES:
               },
               propertyOrdering: [
                 'dayIndex',
+                'copyFrom',
+                'clearFields',
                 'start',
                 'finish',
                 'lodge',
@@ -1368,6 +1505,8 @@ RULES:
                 'location',
                 'amWork',
                 'pmWork',
+                'appendAmWork',
+                'appendPmWork',
                 'clearDay',
                 'clearJobs',
                 'offType',
@@ -1389,6 +1528,8 @@ RULES:
               },
             },
           },
+          removeExpenseIndices: { type: Type.ARRAY, items: { type: Type.INTEGER } },
+          clearExpenseCategory: { type: Type.STRING },
           clearExpenses: { type: Type.BOOLEAN },
         },
         required: ['understood', 'reply', 'dayUpdates'],
@@ -1418,11 +1559,15 @@ RULES:
             ? `Message: ${userText}`
             : `HeardVoiceCommand: "${spokenTranscript}"`;
           const groqContextText = [
+            todaySummary,
             formatCompactSheetSummary('Current sheet', body.sheet),
             `CurrentSheetWeekendWorked: ${
               currentWeekendWorked ? 'yes (Sat/Sun worked — 7-day week)' : 'no (5-day / weekend off so far)'
             }`,
             lastWeekSummary,
+            paySummary,
+            expensesSummary,
+            recentWeeksSummary,
             statusSummary,
             mondaySummary,
             sitePresets.length ? `Sites: ${sitePresets.join(' | ')}` : '',
@@ -1438,6 +1583,37 @@ RULES:
             .join('\n');
 
           parsed = await callGroqChatJson(groqApiKey, systemInstruction, groqContextText, !ai);
+
+          // Automatic second-pass escalation: if Groq couldn't understand a real-looking command,
+          // hand it to Gemini 4 Hydrogen before ever giving up with "Repeat please".
+          const rawGroqUtterance = (userText || spokenTranscript).trim();
+          const groqUnclear =
+            Boolean(parsed) &&
+            (parsed.understood === false || String(parsed.intentType || '').toLowerCase() === 'unclear');
+          if (groqUnclear && ai && rawGroqUtterance.length >= 4) {
+            try {
+              const escalated = await withTimeout(
+                ai.models.generateContent({
+                  model: 'gemini-4-hydrogen',
+                  contents: { parts: [{ text: `${contextText}\nHeardVoiceCommand: "${rawGroqUtterance}"` }] },
+                  config: {
+                    systemInstruction,
+                    thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                    responseMimeType: 'application/json',
+                    responseSchema: parseSchema,
+                  },
+                }),
+                8500,
+                'Gemini escalation'
+              );
+              const escalatedParsed = cleanModelJson(escalated.text);
+              if (escalatedParsed.understood !== false) {
+                parsed = escalatedParsed;
+              }
+            } catch (escErr) {
+              console.warn('Gemini escalation skipped:', escErr);
+            }
+          }
         } catch (err) {
           groqErr = err;
           console.warn('Groq primary engine failed, checking Gemini backup:', err);
@@ -1491,14 +1667,22 @@ RULES:
         spokenTranscript || userText || (typeof parsed.transcript === 'string' ? parsed.transcript : undefined)
       );
 
+      const allowedActions = new Set([
+        'check',
+        'share',
+        'preview',
+        'signature',
+        'undo',
+        'save_week',
+        'clear_days',
+        'clear_jobs',
+        'clear_signature',
+        'clear_all',
+        'open_tools',
+        'open_brain',
+      ]);
       const rawAction = typeof parsed.action === 'string' ? parsed.action.trim().toLowerCase() : 'none';
-      const action =
-        rawAction === 'check' ||
-        rawAction === 'share' ||
-        rawAction === 'preview' ||
-        rawAction === 'signature'
-          ? rawAction
-          : 'none';
+      const action = allowedActions.has(rawAction) ? rawAction : 'none';
 
       const fixedHeaders = normalizeHeaderUpdates(parsed.headerUpdates);
 
@@ -1547,6 +1731,39 @@ RULES:
 
       const fixedExpenses = normalizeExpenseUpdates(parsed.expenseUpdates);
       const clearExpenses = Boolean(parsed.clearExpenses);
+      const clearHeaderFields = Array.isArray(parsed.clearHeaderFields)
+        ? parsed.clearHeaderFields.filter((f): f is 'employee' | 'foreman' => f === 'employee' || f === 'foreman')
+        : undefined;
+      const addSites = Array.isArray(parsed.addSites)
+        ? parsed.addSites.filter((x): x is string => typeof x === 'string' && Boolean(x.trim())).map((x) => x.trim().slice(0, 140)).slice(0, 10)
+        : undefined;
+      const addWorkPresets = Array.isArray(parsed.addWorkPresets)
+        ? parsed.addWorkPresets.filter((x): x is string => typeof x === 'string' && Boolean(x.trim())).map((x) => x.trim().slice(0, 140)).slice(0, 10)
+        : undefined;
+      const loadSavedWeekIndex =
+        typeof parsed.loadSavedWeekIndex === 'number' &&
+        Number.isInteger(parsed.loadSavedWeekIndex) &&
+        parsed.loadSavedWeekIndex >= 0 &&
+        parsed.loadSavedWeekIndex <= 20
+          ? parsed.loadSavedWeekIndex
+          : undefined;
+      const removeExpenseIndices = Array.isArray(parsed.removeExpenseIndices)
+        ? parsed.removeExpenseIndices
+            .map((x) => Number(x))
+            .filter((n) => Number.isInteger(n) && n >= 0 && n <= 30)
+            .slice(0, 12)
+        : undefined;
+      const rawClearExpCat =
+        typeof parsed.clearExpenseCategory === 'string'
+          ? parsed.clearExpenseCategory.trim().toLowerCase()
+          : '';
+      const clearExpenseCategory =
+        rawClearExpCat === 'travel' ||
+        rawClearExpCat === 'parking' ||
+        rawClearExpCat === 'materials' ||
+        rawClearExpCat === 'other'
+          ? rawClearExpCat
+          : undefined;
 
       res.json({
         understood: typeof parsed.understood === 'boolean' ? parsed.understood : true,
@@ -1564,9 +1781,15 @@ RULES:
         memoryForget: Array.isArray(parsed.memoryForget)
           ? parsed.memoryForget.filter((x): x is string => typeof x === 'string')
           : undefined,
+        addSites: addSites && addSites.length > 0 ? addSites : undefined,
+        addWorkPresets: addWorkPresets && addWorkPresets.length > 0 ? addWorkPresets : undefined,
+        loadSavedWeekIndex,
         headerUpdates: fixedHeaders,
+        clearHeaderFields: clearHeaderFields && clearHeaderFields.length > 0 ? clearHeaderFields : undefined,
         dayUpdates: fixedUpdates,
         expenseUpdates: fixedExpenses.length > 0 ? fixedExpenses : undefined,
+        removeExpenseIndices: removeExpenseIndices && removeExpenseIndices.length > 0 ? removeExpenseIndices : undefined,
+        clearExpenseCategory,
         clearExpenses: clearExpenses || undefined,
       });
     } catch (err) {

@@ -28,6 +28,7 @@ import {
   buildLearnedPatternsFromHistory,
   calculatePaperDayHours,
   clonePaperSheet,
+  computePaperAppTotals,
   formatHoursDisplay,
   formatLodgeOnBlur,
   formatLongDate,
@@ -37,11 +38,15 @@ import {
   loadDenzelCorrections,
   loadDenzelMemoryList,
   loadDenzelWeeklyTemplates,
+  loadPaperCisRate,
+  loadPaperHourlyRate,
   loadPaperSitePresets,
   loadPaperWorkCategories,
   normalizeSiteLocation,
   recordDenzelCorrection,
   saveDenzelMemoryList,
+  savePaperSitePresets,
+  savePaperWorkCategories,
 } from './storage';
 import {
   clearOfflineQueueDb,
@@ -192,7 +197,22 @@ function mergeDenzelMemory(
   return { next: next.slice(0, 50), changed };
 }
 
-type AssistantActionType = 'none' | 'check' | 'share' | 'preview' | 'signature';
+type AssistantActionType =
+  | 'none'
+  | 'check'
+  | 'share'
+  | 'preview'
+  | 'signature'
+  | 'undo'
+  | 'save_week'
+  | 'clear_days'
+  | 'clear_jobs'
+  | 'clear_signature'
+  | 'clear_all'
+  | 'open_tools'
+  | 'open_brain';
+
+type ClearableDayField = 'lodge' | 'location' | 'amWork' | 'pmWork' | 'times' | 'offLabel';
 
 interface AssistantDayUpdate {
   dayIndex: number;
@@ -203,6 +223,13 @@ interface AssistantDayUpdate {
   location?: string;
   amWork?: string;
   pmWork?: string;
+  appendAmWork?: string;
+  appendPmWork?: string;
+  clearFields?: ClearableDayField[];
+  copyFrom?: {
+    source?: 'current' | 'lastWeek';
+    dayIndex: number;
+  };
   clearDay?: boolean;
   clearJobs?: boolean;
   offType?: 'none' | 'day' | 'weekend';
@@ -225,12 +252,16 @@ interface AssistantApiResponse {
   };
   memorySave?: string[];
   memoryForget?: string[];
+  addSites?: string[];
+  addWorkPresets?: string[];
+  loadSavedWeekIndex?: number;
   headerUpdates?: {
     employee?: string;
     foreman?: string;
     weekOffset?: number;
     weekCommencing?: string;
   };
+  clearHeaderFields?: Array<'employee' | 'foreman'>;
   dayUpdates?: AssistantDayUpdate[];
   expenseUpdates?: Array<{
     category?: PaperExpenseCategory;
@@ -239,6 +270,8 @@ interface AssistantApiResponse {
     amount?: number;
     hours?: number;
   }>;
+  removeExpenseIndices?: number[];
+  clearExpenseCategory?: PaperExpenseCategory;
   clearExpenses?: boolean;
   error?: string;
 }
@@ -304,6 +337,13 @@ interface PaperDenzelAssistantProps {
   onPreviewPdf: () => void;
   onOpenSignature: () => void;
   onOpenBrain?: () => void;
+  onOpenTools?: () => void;
+  onSaveWeek?: () => void;
+  onClearDaysOnly?: () => void;
+  onClearJobsOnly?: () => void;
+  onClearSignature?: () => void;
+  onClearAll?: () => void;
+  onLoadSavedWeekIndex?: (index: number) => void;
 }
 
 const DAY_FIELD_SHORT_LABELS: Record<keyof PaperDayRow, string> = {
@@ -447,9 +487,67 @@ function snapToMondayLongDate(raw: string): string | null {
   return formatLongDate(iso);
 }
 
+function appendWorkNote(existing: string, addition: string): string {
+  const cleanAdd = addition.trim().slice(0, 220);
+  if (!cleanAdd) return existing;
+  const cleanOld = existing.trim();
+  if (!cleanOld) return cleanAdd;
+  if (cleanOld.toLowerCase().includes(cleanAdd.toLowerCase().replace(/\.$/, ''))) {
+    return cleanOld;
+  }
+  const base = cleanOld.replace(/\.+$/, '');
+  const addBody = cleanAdd.charAt(0).toLowerCase() + cleanAdd.slice(1);
+  return `${base}; ${addBody}`.slice(0, 350);
+}
+
+function mergeSavedPresetsFromAssistant(
+  addSites?: string[],
+  addWorkPresets?: string[]
+): string[] {
+  const added: string[] = [];
+  if (Array.isArray(addSites) && addSites.length > 0) {
+    const current = loadPaperSitePresets();
+    let changed = false;
+    const next = [...current];
+    for (const raw of addSites) {
+      const clean = normalizeSiteLocation(raw).slice(0, 140);
+      if (!clean) continue;
+      if (!next.some((item) => item.toLowerCase() === clean.toLowerCase())) {
+        next.unshift(clean);
+        added.push(`Saved site: ${clean.replace(/\r?\n+/g, ' · ')}`);
+        changed = true;
+      }
+    }
+    if (changed) savePaperSitePresets(next.slice(0, 40));
+  }
+  if (Array.isArray(addWorkPresets) && addWorkPresets.length > 0) {
+    const cats = loadPaperWorkCategories();
+    if (cats.length > 0) {
+      let changed = false;
+      const allExisting = cats.flatMap((c) => c.items).map((s) => s.toLowerCase());
+      const customIdx = cats.findIndex((c) => /custom|other|general|saved/i.test(c.title));
+      const targetIdx = customIdx >= 0 ? customIdx : 0;
+      const nextCats = cats.map((c, idx) => (idx === targetIdx ? { ...c, items: [...c.items] } : c));
+      for (const raw of addWorkPresets) {
+        const clean = raw.trim().slice(0, 140);
+        if (!clean) continue;
+        if (!allExisting.includes(clean.toLowerCase())) {
+          nextCats[targetIdx].items.unshift(clean);
+          allExisting.push(clean.toLowerCase());
+          added.push(`Saved task: ${clean}`);
+          changed = true;
+        }
+      }
+      if (changed) savePaperWorkCategories(nextCats);
+    }
+  }
+  return added;
+}
+
 function planAssistantUpdates(
   current: PaperSheetData,
-  data: AssistantApiResponse
+  data: AssistantApiResponse,
+  lastSavedWeek: PaperSheetData | null = null
 ): {
   nextSheet: PaperSheetData;
   changes: string[];
@@ -461,6 +559,18 @@ function planAssistantUpdates(
   const changes: string[] = [];
   const conflicts: ConflictFieldPatch[] = [];
   const aiPatches: AiAppliedPatch[] = [];
+
+  if (Array.isArray(data.clearHeaderFields) && data.clearHeaderFields.length > 0) {
+    for (const f of data.clearHeaderFields) {
+      if (f === 'employee' && next.employee) {
+        next.employee = '';
+        changes.push('Cleared employee name');
+      } else if (f === 'foreman' && next.foreman) {
+        next.foreman = '';
+        changes.push('Cleared foreman name');
+      }
+    }
+  }
 
   const header = data.headerUpdates;
   if (header && typeof header === 'object') {
@@ -502,6 +612,8 @@ function planAssistantUpdates(
 
   let touchedHoursOrLodge = false;
   const updates = Array.isArray(data.dayUpdates) ? data.dayUpdates : [];
+  // Snapshot original days so copyFrom/swap between two days in the same batch reads pre-edit values
+  const originalDaysSnapshot = current.days.map((d) => ({ ...d }));
 
   for (const upd of updates) {
     if (!upd || typeof upd.dayIndex !== 'number') continue;
@@ -519,21 +631,67 @@ function planAssistantUpdates(
       continue;
     }
 
+    // Apply declarative copyFrom before individual overrides so e.g. "same as Mon except no lodge" works seamlessly
+    if (upd.copyFrom && typeof upd.copyFrom === 'object') {
+      const srcIdx = Math.trunc(Number(upd.copyFrom.dayIndex));
+      const srcSheetDays =
+        upd.copyFrom.source === 'lastWeek' ? lastSavedWeek?.days : originalDaysSnapshot;
+      const srcRow =
+        srcSheetDays && Number.isInteger(srcIdx) && srcIdx >= 0 && srcIdx <= 6
+          ? srcSheetDays[srcIdx]
+          : undefined;
+      if (srcRow) {
+        const allowOverwriteCopy = Boolean(upd.overwriteConfirmed);
+        const hasExistingTarget = Boolean(
+          existingRow.start.trim() ||
+            existingRow.finish.trim() ||
+            existingRow.hours.trim() ||
+            existingRow.location.trim() ||
+            existingRow.amWork.trim() ||
+            existingRow.pmWork.trim()
+        );
+        const srcTag = `${upd.copyFrom.source === 'lastWeek' ? 'last week ' : ''}${PAPER_SHORT_DAYS[srcIdx] ?? ''}`;
+        if (!hasExistingTarget || allowOverwriteCopy) {
+          next.days[idx] = { ...srcRow };
+          touchedHoursOrLodge = true;
+          changes.push(`${dayLabel}: Copied from ${srcTag.trim()}`);
+        } else {
+          // Fill only empty fields on target when overwrite isn't confirmed
+          const merged = { ...existingRow };
+          let filledAny = false;
+          for (const key of ['start', 'finish', 'lodge', 'hours', 'location', 'amWork', 'pmWork'] as const) {
+            if (!merged[key].trim() && srcRow[key].trim()) {
+              merged[key] = srcRow[key];
+              filledAny = true;
+            }
+          }
+          if (filledAny) {
+            delete merged.offLabel;
+            next.days[idx] = merged;
+            touchedHoursOrLodge = true;
+            changes.push(`${dayLabel}: Filled blank fields from ${srcTag.trim()}`);
+          }
+        }
+      }
+    }
+
+    const rowAfterCopy = next.days[idx];
+
     if (upd.offType === 'day' || upd.offType === 'weekend') {
       const targetOffLabel: PaperDayRow['offLabel'] =
         upd.offType === 'weekend' ? 'WEEKEND OFF' : 'DAY OFF';
       const allowOverwrite = Boolean(upd.overwriteConfirmed);
       const existingSummary = [
-        existingRow.start.trim() && existingRow.finish.trim()
-          ? `${existingRow.start.trim()}–${existingRow.finish.trim()}`
-          : existingRow.hours.trim(),
-        existingRow.location.trim().replace(/\r?\n+/g, ' '),
-        existingRow.amWork.trim(),
+        rowAfterCopy.start.trim() && rowAfterCopy.finish.trim()
+          ? `${rowAfterCopy.start.trim()}–${rowAfterCopy.finish.trim()}`
+          : rowAfterCopy.hours.trim(),
+        rowAfterCopy.location.trim().replace(/\r?\n+/g, ' '),
+        rowAfterCopy.amWork.trim(),
       ]
         .filter(Boolean)
         .join(' · ');
 
-      if (existingRow.offLabel === targetOffLabel && !existingSummary) {
+      if (rowAfterCopy.offLabel === targetOffLabel && !existingSummary) {
         continue;
       }
 
@@ -561,17 +719,45 @@ function planAssistantUpdates(
       continue;
     }
 
-    if (upd.clearJobs) {
-      next.days[idx] = {
-        ...existingRow,
-        amWork: '',
-        pmWork: '',
-      };
-      changes.push(`${dayLabel}: Cleared AM & PM work`);
-      continue;
+    const row = { ...rowAfterCopy };
+    if (Array.isArray(upd.clearFields) && upd.clearFields.length > 0) {
+      const clearedLabels: string[] = [];
+      for (const f of upd.clearFields) {
+        if (f === 'lodge' && row.lodge) {
+          row.lodge = '';
+          touchedHoursOrLodge = true;
+          clearedLabels.push('lodge');
+        } else if (f === 'location' && row.location) {
+          row.location = '';
+          clearedLabels.push('site');
+        } else if (f === 'amWork' && row.amWork) {
+          row.amWork = '';
+          clearedLabels.push('AM');
+        } else if (f === 'pmWork' && row.pmWork) {
+          row.pmWork = '';
+          clearedLabels.push('PM');
+        } else if (f === 'times' && (row.start || row.finish || row.hours)) {
+          row.start = '';
+          row.finish = '';
+          row.hours = '';
+          touchedHoursOrLodge = true;
+          clearedLabels.push('times');
+        } else if (f === 'offLabel' && row.offLabel) {
+          delete row.offLabel;
+          clearedLabels.push('off stamp');
+        }
+      }
+      if (clearedLabels.length > 0) {
+        changes.push(`${dayLabel}: Cleared ${clearedLabels.join(', ')}`);
+      }
     }
 
-    const row = { ...existingRow };
+    if (upd.clearJobs) {
+      row.amWork = '';
+      row.pmWork = '';
+      changes.push(`${dayLabel}: Cleared AM & PM work`);
+    }
+
     const allowOverwrite = Boolean(upd.overwriteConfirmed);
     let timesModified = false;
 
@@ -672,6 +858,26 @@ function planAssistantUpdates(
       }
     }
 
+    if (typeof upd.appendAmWork === 'string' && upd.appendAmWork.trim()) {
+      const mergedAm = appendWorkNote(row.amWork, upd.appendAmWork);
+      if (mergedAm !== row.amWork) {
+        row.amWork = mergedAm;
+        delete row.offLabel;
+        aiPatches.push({ dayIndex: idx, field: 'amWork', value: mergedAm, fieldLabel: 'AM work' });
+        changes.push(`${dayLabel} AM +: ${upd.appendAmWork.trim()}`);
+      }
+    }
+
+    if (typeof upd.appendPmWork === 'string' && upd.appendPmWork.trim()) {
+      const mergedPm = appendWorkNote(row.pmWork, upd.appendPmWork);
+      if (mergedPm !== row.pmWork) {
+        row.pmWork = mergedPm;
+        delete row.offLabel;
+        aiPatches.push({ dayIndex: idx, field: 'pmWork', value: mergedPm, fieldLabel: 'PM work' });
+        changes.push(`${dayLabel} PM +: ${upd.appendPmWork.trim()}`);
+      }
+    }
+
     next.days[idx] = row;
   }
 
@@ -685,6 +891,32 @@ function planAssistantUpdates(
       next.extras = [];
       changes.push('Cleared site expenses & travel');
     }
+  } else {
+    let workingExtras = Array.isArray(next.extras) ? [...next.extras] : [];
+    if (data.clearExpenseCategory) {
+      const before = workingExtras.length;
+      workingExtras = workingExtras.filter((item) => item.category !== data.clearExpenseCategory);
+      if (workingExtras.length !== before) {
+        changes.push(`Cleared ${data.clearExpenseCategory} expenses`);
+      }
+    }
+    if (Array.isArray(data.removeExpenseIndices) && data.removeExpenseIndices.length > 0) {
+      const removeSet = new Set(
+        data.removeExpenseIndices.filter((i) => Number.isInteger(i) && i >= 0)
+      );
+      const removedNames: string[] = [];
+      workingExtras = workingExtras.filter((item, idx) => {
+        if (removeSet.has(idx)) {
+          removedNames.push(item.description || item.category);
+          return false;
+        }
+        return true;
+      });
+      if (removedNames.length > 0) {
+        changes.push(`Removed expense: ${removedNames.join(', ')}`);
+      }
+    }
+    next.extras = workingExtras;
   }
 
   if (Array.isArray(data.expenseUpdates) && data.expenseUpdates.length > 0) {
@@ -914,6 +1146,13 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
   onPreviewPdf,
   onOpenSignature,
   onOpenBrain,
+  onOpenTools,
+  onSaveWeek,
+  onClearDaysOnly,
+  onClearJobsOnly,
+  onClearSignature,
+  onClearAll,
+  onLoadSavedWeekIndex,
 }) => {
   const [pos, setPos] = useState<OrbPosition>(() => loadInitialOrbPosition());
   const [viewportSize, setViewportSize] = useState<{ vw: number; vh: number }>(() => ({
@@ -1474,6 +1713,9 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
           else if (localMatch.action === 'share') onSharePdf();
           else if (localMatch.action === 'signature') onOpenSignature();
           else if (localMatch.action === 'undo' && undoCount > 0) onUndo();
+          else if (localMatch.action === 'save_week') onSaveWeek?.();
+          else if (localMatch.action === 'open_tools') onOpenTools?.();
+          else if (localMatch.action === 'open_brain') onOpenBrain?.();
           return true;
         }
         onUpdateSheet(localMatch.nextSheet);
@@ -1583,6 +1825,61 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
             ))
       );
 
+      const now = new Date();
+      const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      const jsDay = now.getDay();
+      const todayDayIndex = jsDay === 0 ? 6 : jsDay - 1;
+      const todayWeekday = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'][todayDayIndex];
+
+      const totals = computePaperAppTotals(sheetRef.current);
+      const hourlyRate = loadPaperHourlyRate();
+      const cisRate = loadPaperCisRate();
+      const grossLabour = totals.hoursTotal * hourlyRate;
+      const cisDeduction = grossLabour * (cisRate / 100);
+      const netPay = grossLabour - cisDeduction + totals.lodgeTotal + totals.expensesTotal;
+      const payContext = {
+        hourlyRate,
+        cisRate,
+        hoursTotal: Math.round(totals.hoursTotal * 100) / 100,
+        weekdayHours: Math.round(totals.weekdayHours * 100) / 100,
+        saturdayHours: Math.round(totals.saturdayHours * 100) / 100,
+        sundayHours: Math.round(totals.sundayHours * 100) / 100,
+        lodgeTotal: Math.round(totals.lodgeTotal * 100) / 100,
+        expensesTotal: Math.round(totals.expensesTotal * 100) / 100,
+        travelHoursTotal: Math.round(totals.travelHoursTotal * 100) / 100,
+        grossLabour: Math.round(grossLabour * 100) / 100,
+        cisDeduction: Math.round(cisDeduction * 100) / 100,
+        estimatedNetPay: Math.round(netPay * 100) / 100,
+      };
+
+      const existingExpenses = (Array.isArray(sheetRef.current.extras) ? sheetRef.current.extras : [])
+        .slice(0, 16)
+        .map((exp, idx) => ({
+          index: idx,
+          category: exp.category,
+          dayIndex: exp.dayIndex,
+          description: exp.description.slice(0, 80),
+          amount: exp.amount,
+          hours: exp.hours,
+        }));
+
+      const recentWeeksSummary = (weeksHistoryRef.current ?? []).slice(0, 5).map((w, idx) => {
+        const wt = computePaperAppTotals(w.sheet);
+        const firstSite =
+          w.sheet.days
+            .map((d) => d.location.trim().replace(/\r?\n+/g, ' '))
+            .find(Boolean) || '';
+        return {
+          index: idx,
+          weekCommencing: w.sheet.weekCommencing || w.weekCommencing || '',
+          employee: w.sheet.employee || '',
+          foreman: w.sheet.foreman || '',
+          site: firstSite.slice(0, 60),
+          hoursTotal: Math.round(wt.hoursTotal * 100) / 100,
+          lodgeTotal: Math.round(wt.lodgeTotal * 100) / 100,
+        };
+      });
+
       const mondayDates = {
         thisWeek_0: formatLongDate(getMondayIso(0)),
         lastWeek_minus1: formatLongDate(getMondayIso(-1)),
@@ -1598,6 +1895,12 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
         sheet: sheetRef.current,
         lastSavedWeek: hasLastSavedContent ? lastSaved ?? undefined : undefined,
         sheetStatus: sheetStatusRef.current,
+        todayIso,
+        todayDayIndex,
+        todayWeekday,
+        payContext,
+        existingExpenses,
+        recentWeeksSummary,
         mondayDates,
         sitePresets,
         workPresets,
@@ -1649,18 +1952,38 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
         saveDenzelMemoryList(memDiff.next);
       }
 
-      const { nextSheet, changes, changed, conflicts, aiPatches } = planAssistantUpdates(
+      const presetChanges = mergeSavedPresetsFromAssistant(data.addSites, data.addWorkPresets);
+      const { nextSheet, changes: sheetChanges, changed, conflicts, aiPatches } = planAssistantUpdates(
         sheetRef.current,
-        data
+        data,
+        hasLastSavedContent ? lastSaved ?? null : null
       );
+      const changes = [...sheetChanges, ...presetChanges];
 
+      const validActions: Set<AssistantActionType> = new Set([
+        'check',
+        'share',
+        'preview',
+        'signature',
+        'undo',
+        'save_week',
+        'clear_days',
+        'clear_jobs',
+        'clear_signature',
+        'clear_all',
+        'open_tools',
+        'open_brain',
+      ]);
       const action: AssistantActionType =
-        data.action === 'check' ||
-        data.action === 'share' ||
-        data.action === 'preview' ||
-        data.action === 'signature'
-          ? data.action
-          : 'none';
+        data.action && validActions.has(data.action) ? data.action : 'none';
+
+      const loadWeekIdx =
+        typeof data.loadSavedWeekIndex === 'number' &&
+        Number.isInteger(data.loadSavedWeekIndex) &&
+        data.loadSavedWeekIndex >= 0 &&
+        data.loadSavedWeekIndex < (weeksHistoryRef.current?.length ?? 0)
+          ? data.loadSavedWeekIndex
+          : undefined;
 
       const replyText = data.reply?.trim() || 'Sorted, bab!';
       const transcriptText = typeof data.transcript === 'string' ? data.transcript.trim() : '';
@@ -1672,19 +1995,24 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
       const hasDayUpdates = Array.isArray(data.dayUpdates) && data.dayUpdates.length > 0;
       const hasExpenseUpdates =
         Boolean(data.clearExpenses) ||
+        Boolean(data.clearExpenseCategory) ||
+        (Array.isArray(data.removeExpenseIndices) && data.removeExpenseIndices.length > 0) ||
         (Array.isArray(data.expenseUpdates) && data.expenseUpdates.length > 0);
       const hasHeaderUpdates = Boolean(
-        data.headerUpdates &&
-          ((typeof data.headerUpdates.employee === 'string' &&
-            data.headerUpdates.employee.trim().length > 0) ||
-            (typeof data.headerUpdates.foreman === 'string' &&
-              data.headerUpdates.foreman.trim().length > 0) ||
-            (typeof data.headerUpdates.weekCommencing === 'string' &&
-              data.headerUpdates.weekCommencing.trim().length > 0) ||
-            typeof data.headerUpdates.weekOffset === 'number')
+        (Array.isArray(data.clearHeaderFields) && data.clearHeaderFields.length > 0) ||
+          (data.headerUpdates &&
+            ((typeof data.headerUpdates.employee === 'string' &&
+              data.headerUpdates.employee.trim().length > 0) ||
+              (typeof data.headerUpdates.foreman === 'string' &&
+                data.headerUpdates.foreman.trim().length > 0) ||
+              (typeof data.headerUpdates.weekCommencing === 'string' &&
+                data.headerUpdates.weekCommencing.trim().length > 0) ||
+              typeof data.headerUpdates.weekOffset === 'number'))
       );
       const hasAnyIntent =
         action !== 'none' ||
+        loadWeekIdx !== undefined ||
+        presetChanges.length > 0 ||
         changed ||
         memDiff.changed ||
         conflicts.length > 0 ||
@@ -1822,6 +2150,9 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
         consecutiveFailCountRef.current = 0;
         setPhaseSync('sorted');
 
+        if (loadWeekIdx !== undefined) {
+          onLoadSavedWeekIndex?.(loadWeekIdx);
+        }
         if (action === 'signature') {
           setResultToast(null);
           onOpenSignature();
@@ -1834,6 +2165,114 @@ const PaperDenzelAssistantInner: React.FC<PaperDenzelAssistantProps> = ({
         } else if (action === 'check') {
           setResultToast(null);
           onOpenCheck();
+        } else if (action === 'open_tools') {
+          setResultToast(null);
+          onOpenTools?.();
+        } else if (action === 'open_brain') {
+          setResultToast(null);
+          onOpenBrain?.();
+        } else if (action === 'undo') {
+          if (undoCount > 0) onUndo();
+          showToast(
+            {
+              id: Date.now(),
+              title: 'Denzel sorted',
+              reply: undoCount > 0 ? replyText : "Nothing left to undo, bab!",
+              transcript: transcriptText || undefined,
+              changes: undoCount > 0 ? ['Undid last change'] : [],
+              conflicts: [],
+              conflictStatus: 'kept',
+              action: 'none',
+              canUndo: false,
+              isSortedSuccess: true,
+            },
+            3500
+          );
+        } else if (action === 'save_week') {
+          onSaveWeek?.();
+          showToast(
+            {
+              id: Date.now(),
+              title: 'Denzel sorted',
+              reply: replyText,
+              transcript: transcriptText || undefined,
+              changes: ['Saved week snapshot to history'],
+              conflicts: [],
+              conflictStatus: 'kept',
+              action: 'none',
+              canUndo: false,
+              isSortedSuccess: true,
+            },
+            3500
+          );
+        } else if (action === 'clear_days') {
+          onClearDaysOnly?.();
+          showToast(
+            {
+              id: Date.now(),
+              title: 'Denzel sorted',
+              reply: replyText,
+              transcript: transcriptText || undefined,
+              changes: ['Cleared day rows'],
+              conflicts: [],
+              conflictStatus: 'kept',
+              action: 'none',
+              canUndo: true,
+              isSortedSuccess: true,
+            },
+            5000
+          );
+        } else if (action === 'clear_jobs') {
+          onClearJobsOnly?.();
+          showToast(
+            {
+              id: Date.now(),
+              title: 'Denzel sorted',
+              reply: replyText,
+              transcript: transcriptText || undefined,
+              changes: ['Cleared AM & PM work'],
+              conflicts: [],
+              conflictStatus: 'kept',
+              action: 'none',
+              canUndo: true,
+              isSortedSuccess: true,
+            },
+            5000
+          );
+        } else if (action === 'clear_signature') {
+          onClearSignature?.();
+          showToast(
+            {
+              id: Date.now(),
+              title: 'Denzel sorted',
+              reply: replyText,
+              transcript: transcriptText || undefined,
+              changes: ['Cleared signature'],
+              conflicts: [],
+              conflictStatus: 'kept',
+              action: 'none',
+              canUndo: true,
+              isSortedSuccess: true,
+            },
+            4500
+          );
+        } else if (action === 'clear_all') {
+          onClearAll?.();
+          showToast(
+            {
+              id: Date.now(),
+              title: 'Denzel sorted',
+              reply: replyText,
+              transcript: transcriptText || undefined,
+              changes: ['Cleared entire sheet'],
+              conflicts: [],
+              conflictStatus: 'kept',
+              action: 'none',
+              canUndo: true,
+              isSortedSuccess: true,
+            },
+            6000
+          );
         } else if (sanityWarningText) {
           showToast({
             id: Date.now(),
